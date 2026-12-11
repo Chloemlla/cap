@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
+import { CONNECTOR_SIGNALS } from "../capd/src/account/connector-catalog.js";
+import { DORMANT_DAYS } from "../capd/src/account/policy.js";
+import { TRAVEL_KM, TRAVEL_KMH } from "../capd/src/account/risk.js";
 import {
   BEHAVIOR_WEIGHTS,
   DEFAULT_BEHAVIOR_THRESHOLD,
@@ -23,10 +26,11 @@ const mockApi = here("./src/mock/api.js");
 const mockDir = here("./src/mock/");
 const outDir = here("../docs/public/demo");
 const serverModule = "\0cap-demo-server";
+const dbStub = "\0cap-demo-db";
 
-const constant = (file, name) => {
+const constant = (file, name, scope = {}) => {
   const source = readFileSync(here(`../capd/src/${file}`), "utf8");
-  const start = source.indexOf(`export const ${name} =`);
+  const start = source.search(new RegExp(`^(export )?const ${name} =`, "m"));
   if (start < 0) throw new Error(`${name} not found in ${file}`);
   const open = source.slice(start).search(/[[{]/) + start;
   let depth = 0;
@@ -34,7 +38,10 @@ const constant = (file, name) => {
     if (source[i] === "[" || source[i] === "{") depth++;
     if (source[i] === "]" || source[i] === "}") depth--;
     if (depth === 0)
-      return new Function(`return (${source.slice(open, i + 1)});`)();
+      return new Function(
+        ...Object.keys(scope),
+        `return (${source.slice(open, i + 1)});`,
+      )(...Object.values(scope));
   }
   throw new Error(`${name} in ${file} is not closed`);
 };
@@ -44,6 +51,7 @@ const demoApi = {
   enforce: "pre",
   async resolveId(source, importer, options) {
     if (source === "virtual:cap-demo-server") return serverModule;
+    if (source === "#db") return dbStub;
     if (!importer || importer.startsWith(mockDir) || !source.endsWith("api.js"))
       return null;
     const resolved = await this.resolve(source, importer, {
@@ -53,6 +61,7 @@ const demoApi = {
     return resolved?.id === realApi ? mockApi : null;
   },
   load(id) {
+    if (id === dbStub) return "export const db = { hget: async () => null };";
     if (id !== serverModule) return null;
     const values = {
       RULE_FIELDS: constant("policy/rules.js", "RULE_FIELDS"),
@@ -61,6 +70,16 @@ const demoApi = {
       ENTRY_KINDS: constant("policy/lists.js", "ENTRY_KINDS"),
       WEBHOOK_TRIGGERS: constant("policy/webhooks.js", "WEBHOOK_TRIGGERS"),
       INSTANCE_TRIGGERS: constant("policy/webhooks.js", "INSTANCE_TRIGGERS"),
+      SIGNAL_CATEGORIES: constant("account/admin.js", "SIGNAL_CATEGORIES"),
+      METRIC_FIELDS: constant("account/metrics.js", "METRIC_FIELDS"),
+      METRIC_WINDOWS: constant("account/metrics.js", "WINDOWS"),
+      METRIC_PRESETS: constant("account/metrics.js", "PRESETS"),
+      SIGNAL_CATALOG: constant("account/admin.js", "SIGNAL_CATALOG", {
+        CONNECTOR_SIGNALS,
+        TRAVEL_KM,
+        TRAVEL_KMH,
+        DORMANT_DAYS,
+      }),
       risk: {
         weights: BEHAVIOR_WEIGHTS,
         weakCap: WEAK_CAP,

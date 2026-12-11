@@ -16,10 +16,10 @@ import {
 } from "../../components/ui/index.js";
 import { api } from "../../lib/api.js";
 import { ago, until } from "../../lib/format.js";
+import { highlight } from "../../lib/highlight.js";
 import { app, navigate } from "../../lib/state.svelte.js";
 import { toast } from "../../lib/ui.svelte.js";
 import Health from "../../polish/settings-c/Health.svelte";
-import { highlight } from "../integration/highlight.js";
 import UpdatesHero from "./UpdatesHero.svelte";
 
 const INTERVALS = [
@@ -30,7 +30,9 @@ const INTERVALS = [
 ];
 
 let status = $state(null);
+let statusError = $state("");
 let notices = $state(null);
+let noticeError = $state("");
 let open = $state(false);
 let saving = $state(false);
 let details = $state(false);
@@ -40,17 +42,28 @@ let never = $state(false);
 let slide = $state(0);
 let stopped = false;
 
-const loadNotices = () =>
-  api("GET", "/settings/updates").then((r) => {
-    if (r && "advisories" in r) notices = r;
-  });
+const loadNotices = async () => {
+  const r = await api("GET", "/settings/updates");
+  if (!r || !("advisories" in r)) {
+    noticeError = r?.error || "Couldn't load update information";
+    return;
+  }
+  noticeError = "";
+  notices = r;
+};
 
-api("GET", "/settings/update-check").then((r) => {
-  if (!r?.report) return;
+const loadStatus = async () => {
+  const r = await api("GET", "/settings/update-check");
+  if (!r?.report) {
+    statusError = r?.error || "Couldn't load update settings";
+    return;
+  }
+  statusError = "";
   status = r;
   interval = r.interval ?? "daily";
   choice = r.enabled ? interval : "never";
-});
+};
+loadStatus();
 loadNotices();
 
 const report = $derived(status ? JSON.stringify(status.report, null, 2) : "");
@@ -61,25 +74,29 @@ const cadence = $derived(
 const state = $derived(
   !status?.enabled
     ? "Checks are off"
-    : advisories.length
-      ? advisories.length === 1
-        ? "Security fix available"
-        : `${advisories.length} security fixes available`
-      : notices?.latest
-        ? `${notices.latest.version} is out`
-        : notices?.checkedAt
-          ? "Up to date"
-          : "First check in a minute",
+    : noticeError
+      ? "Update status unavailable"
+      : advisories.length
+        ? advisories.length === 1
+          ? "Security fix available"
+          : `${advisories.length} security fixes available`
+        : notices?.latest
+          ? `${notices.latest.version} is out`
+          : notices?.checkedAt
+            ? "Up to date"
+            : "First check in a minute",
 );
 
 const health = $derived(
   !status?.enabled
     ? ["off", "Off"]
-    : advisories.length
-      ? ["bad", "Security fix available"]
-      : notices?.latest
-        ? ["info", `${notices.latest.version} available`]
-        : ["ok", `Checked ${cadence}`],
+    : noticeError
+      ? ["warn", "Status unavailable"]
+      : advisories.length
+        ? ["bad", "Security fix available"]
+        : notices?.latest
+          ? ["info", `${notices.latest.version} available`]
+          : ["ok", `Checked ${cadence}`],
 );
 
 const save = async (body) => {
@@ -170,7 +187,7 @@ const release = () => {
     <Health tone={health[0]} live={health[0] === "bad"}>{health[1]}</Health>
     <button
       type="button"
-      class="cursor-pointer text-muted-foreground underline decoration-border underline-offset-4 [@media(hover:hover)]:hover:text-foreground"
+      class="inline-flex min-h-6 items-center rounded-sm text-muted-foreground underline decoration-border underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground"
       onclick={() => (open = true)}
     >
       Manage
@@ -199,6 +216,13 @@ const release = () => {
             capd asks trycap.dev about new releases and security fixes, and shows a notice in the sidebar when one affects this server.
           </DialogDescription>
         </div>
+
+        {#if noticeError}
+          <div class="flex flex-wrap items-center gap-3">
+            <p class="text-sm text-destructive" role="alert">{noticeError}</p>
+            <Button size="sm" onclick={loadNotices}>Try again</Button>
+          </div>
+        {/if}
 
         <dl class="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-sm">
           <dt class="text-muted-foreground">Installed</dt>
@@ -253,6 +277,18 @@ const release = () => {
           </ul>
         {/if}
 
+        <ul class="flex flex-col gap-3.5 border-t border-border pt-5">
+          {#each [["bot", "Catch new bots", "Releases add detections for new solvers, scrapers and automated browsers."], ["shield", "Close security holes", "Each release patches flaws that could let bots past the captcha or into this dashboard."], ["activity", "Keep solves quick", "Widget and server updates tune challenges so real visitors wait less."], ["package", "Get new features", "Dashboard tools, rules and integrations land in every release."]] as [icon, head, body] (icon)}
+            <li class="flex gap-3">
+              <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true"><Icon name={icon} size={16} /></span>
+              <span class="flex flex-col gap-0.5">
+                <span class="text-sm font-medium">{head}</span>
+                <span class="text-[13px] text-pretty text-muted-foreground">{body}</span>
+              </span>
+            </li>
+          {/each}
+        </ul>
+
         <div class="flex flex-col gap-4 border-t border-border pt-5">
           <div class="flex min-h-8 items-center justify-between gap-4">
             <label for="usage-interval" class="text-sm font-medium">How often</label>
@@ -281,6 +317,20 @@ const release = () => {
             </span>
           </div>
           <div class="flex min-h-8 items-center justify-between gap-4">
+            <label for="error-reports" class="text-sm font-medium {status.enabled ? '' : 'text-muted-foreground'}">Send crash reports</label>
+            <span class="flex w-36 shrink-0 justify-end">
+              <Switch
+                id="error-reports"
+                checked={status.errorReports}
+                disabled={saving || !status.enabled || status.errorReportsLockedByEnv}
+                onchange={(errorReports) => save({ errorReports })}
+              />
+            </span>
+          </div>
+          {#if status.errorReportsLockedByEnv && status.enabled}
+            <p class="-mt-2 text-sm text-pretty text-muted-foreground">Turned off by CAP_ERROR_REPORTS in this server's environment.</p>
+          {/if}
+          <div class="flex min-h-8 items-center justify-between gap-4">
             <span class="text-sm font-medium {status.enabled ? '' : 'text-muted-foreground'}">
               {noticeHooks ? `Also sent to ${noticeHooks} ${noticeHooks === 1 ? "webhook" : "webhooks"}` : "Send them to a webhook too"}
             </span>
@@ -294,7 +344,7 @@ const release = () => {
         <div class="mt-auto flex flex-col gap-3">
           <button
             type="button"
-            class="flex cursor-pointer items-center gap-1 self-start text-start text-[13px] text-muted-foreground [@media(hover:hover)]:hover:text-foreground"
+            class="flex min-h-6 cursor-pointer items-center gap-1 self-start rounded-sm text-start text-[13px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground"
             aria-expanded={details}
             onclick={() => (details = !details)}
           >
@@ -355,6 +405,15 @@ const release = () => {
       </div>
     {/snippet}
   </ConfirmDialog>
+{:else if statusError}
+  <dt class="text-muted-foreground">Updates</dt>
+  <dd class="flex flex-wrap items-center gap-3">
+    <span class="text-sm text-destructive" role="alert">{statusError}</span>
+    <Button size="sm" onclick={() => { statusError = ""; loadStatus(); }}>Try again</Button>
+  </dd>
+{:else}
+  <dt class="text-muted-foreground">Updates</dt>
+  <dd class="text-sm text-muted-foreground" role="status">Loading update settings</dd>
 {/if}
 
 <style>
