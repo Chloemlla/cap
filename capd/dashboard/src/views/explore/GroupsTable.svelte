@@ -1,5 +1,6 @@
 <script>
 import { pawName } from "../../../../src/policy/pawname.js";
+import AgentIcon from "../../components/cap/AgentIcon.svelte";
 import { Checkbox, Icon, Table } from "../../components/cap/index.js";
 import {
   TableBody,
@@ -11,6 +12,7 @@ import {
 import { accountLabels } from "../../lib/account-labels.svelte.js";
 import { ago, compact } from "../../lib/format.js";
 import { countryName, flagUrl } from "../../lib/geo.js";
+import { pageHref } from "../../lib/state.svelte.js";
 import Avatar from "../accounts/Avatar.svelte";
 import { deviceName } from "../accounts/profile.js";
 import { GROUPS, POLICY, scoreTone, valueLabel } from "./fields.js";
@@ -121,10 +123,11 @@ const pickFrom = (i, on) => {
   <span class="flex min-w-0 items-center gap-2">
     {#if groupBy === "account"}<Avatar text={accountLabels[r.value]} account={r.value} />{/if}
     {#if groupBy === "country"}{@render flag(r.value)}{/if}
+    {#if groupBy === "agent"}<AgentIcon id={r.value} size={14} />{/if}
     <span class="flex min-w-0 flex-col items-start leading-[18px]">
       {#if linked}
         <a
-          href="#/keys/{siteKey}/{linked}/{encodeURIComponent(r.value)}"
+          href={pageHref(`/keys/${siteKey}/${linked}/${encodeURIComponent(r.value)}`)}
           class="max-w-full truncate rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:underline"
           title="Open the profile of {primary}"
         >{primary}</a>

@@ -10,12 +10,14 @@ import { api } from "../../lib/api.js";
 import { reasonLabel } from "../../lib/catalog.svelte.js";
 import { ago, fullFmt, latency } from "../../lib/format.js";
 import { countryName, flagUrl } from "../../lib/geo.js";
+import { pageHref } from "../../lib/state.svelte.js";
 import Avatar from "../accounts/Avatar.svelte";
 import {
   eventName,
   FIELD_LABELS,
   isSignal,
   POLICY,
+  riskLevel,
   scoreTone,
   signalName,
   valueLabel,
@@ -149,7 +151,7 @@ const keys = (ev) => {
   </div>
 {/snippet}
 
-<Drawer bind:open title={e ? eventName(e) : "Event"} description={e ? `${shortFmt.format(new Date(e.ts))}, ${ago(e.ts)}` : ""} titleClass="text-pretty">
+<Drawer bind:open docked title={e ? eventName(e) : "Event"} description={e ? `${shortFmt.format(new Date(e.ts))}, ${ago(e.ts)}` : ""} titleClass="text-pretty">
   {#snippet actions()}
     {#if onstep}
       <Button size="sm" icon variant="ghost" aria-label="Previous event" title="Previous event, K" onclick={() => onstep(-1)}><Icon name="up" size={15} /></Button>
@@ -184,7 +186,10 @@ const keys = (ev) => {
           {#each scores as [label, v, hint] (label)}
             <div class="flex flex-col gap-0.5" title={hint}>
               <dt class="text-xs text-muted-foreground">{label}</dt>
-              <dd class="text-xl tabular-nums {scoreTone(v ?? null)}">{v ?? "None"}</dd>
+              <dd class="flex items-baseline gap-1.5">
+                <span class="text-xl tabular-nums {scoreTone(v ?? null)}">{v ?? "None"}</span>
+                {#if v != null}<span class="text-xs {riskLevel(v)[2]}">{riskLevel(v)[1]}</span>{/if}
+              </dd>
             </div>
           {/each}
         </dl>
@@ -209,7 +214,7 @@ const keys = (ev) => {
       <section aria-labelledby="xd-user">
         <div class="flex items-center gap-2 pb-1.5">
           <h3 id="xd-user" class="text-sm font-semibold">User</h3>
-          {#if e.account}<a href="#/keys/{siteKey}/users/{encodeURIComponent(e.account)}" class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open user</a>{/if}
+          {#if e.account}<a href={pageHref(`/keys/${siteKey}/users/${encodeURIComponent(e.account)}`)} class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open user</a>{/if}
         </div>
         {#if e.account}
           <div class="flex items-center gap-2.5 py-1">
@@ -235,7 +240,7 @@ const keys = (ev) => {
       <section aria-labelledby="xd-device">
         <div class="flex items-center gap-2 pb-1.5">
           <h3 id="xd-device" class="text-sm font-semibold">Device</h3>
-          {#if e.fp}<a href="#/keys/{siteKey}/devices/{encodeURIComponent(e.fp)}" class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open device</a>{/if}
+          {#if e.fp}<a href={pageHref(`/keys/${siteKey}/devices/${encodeURIComponent(e.fp)}`)} class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open device</a>{/if}
         </div>
         <dl>
           {#snippet browser()}
@@ -256,7 +261,7 @@ const keys = (ev) => {
       <section aria-labelledby="xd-network">
         <div class="flex items-center gap-2 pb-1.5">
           <h3 id="xd-network" class="text-sm font-semibold">Location and network</h3>
-          {#if e.ip}<a href="#/keys/{siteKey}/ips/{encodeURIComponent(e.ip)}" class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open IP</a>{/if}
+          {#if e.ip}<a href={pageHref(`/keys/${siteKey}/ips/${encodeURIComponent(e.ip)}`)} class="ms-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground">Open IP</a>{/if}
         </div>
         <dl>
           {#snippet country()}

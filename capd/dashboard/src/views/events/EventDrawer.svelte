@@ -9,6 +9,7 @@ import {
   Menu,
   MenuItem,
   MenuSeparator,
+  ScoreRing,
   Skeleton,
   Tip,
 } from "../../components/cap/index.js";
@@ -24,12 +25,16 @@ import {
   signalInfo,
 } from "../../lib/catalog.svelte.js";
 import { ago, compact, fullFmt, latency } from "../../lib/format.js";
-import { flagUrl } from "../../lib/geo.js";
-import { app, openAccount } from "../../lib/state.svelte.js";
+import { countryName, flagUrl } from "../../lib/geo.js";
+import { app, openAccount, pageHref } from "../../lib/state.svelte.js";
 import { undoable } from "../../lib/ui.svelte.js";
 import { scrollToTop } from "../../lib/utils.js";
 import History from "../../polish/event-detail/History.svelte";
+import { BROWSER_LOGOS, LOGOS, OS_LOGOS } from "../accounts/logos.js";
 import { loadMetricFields } from "../accounts/metrics.js";
+import Pawprint from "../accounts/Pawprint.svelte";
+import AsnIcon from "../activity/AsnIcon.svelte";
+import { riskLevel } from "../explore/fields.js";
 import { accountsOn } from "../keyTabs.js";
 import AddToListModal, { prefetchLists } from "./AddToListModal.svelte";
 import {
@@ -51,6 +56,8 @@ let {
   onfilter,
   onstep,
 } = $props();
+
+const ipMap = import("./IpMap.svelte");
 
 let res = $state(null);
 let ctx = $state(null);
@@ -397,8 +404,146 @@ const signals = $derived(
     })
     .toSorted((a, b) => (b.w ?? -1) - (a.w ?? -1)),
 );
-const scoreWord = (s) =>
-  s >= 0.75 ? "Looks automated" : s >= 0.4 ? "Suspicious" : "Looks human";
+const IMPACT = [
+  ["High impact", (s) => s.strength === "strong" || s.w >= 40],
+  ["Medium impact", (s) => s.w >= 15],
+  ["Low impact", () => true],
+];
+const impact = $derived.by(() => {
+  const left = new Set(signals);
+  return IMPACT.map(([label, test]) => {
+    const list = [...left].filter(test);
+    for (const x of list) left.delete(x);
+    return [label, list];
+  }).filter(([, list]) => list.length);
+});
+const scores = $derived(
+  e
+    ? [
+        [
+          "Bot",
+          "How likely this came from automation",
+          e.score == null ? null : Math.round(e.score * 100),
+        ],
+        [
+          "Takeover",
+          "How likely this is someone taking over the account",
+          e.risk_ato,
+        ],
+        [
+          "Abuse",
+          "How likely this is fake or abusive account use",
+          e.risk_abuse,
+        ],
+      ].filter(([, , v]) => v != null)
+    : [],
+);
+
+const BEHAVIOR_ICONS = {
+  "Click source": "pointer",
+  "Pointer path": "route",
+  "Click placement": "target",
+  "Reaction time": "bolt",
+  "Press length": "clock",
+  "Typing rhythm": "keyboard",
+  Visibility: "eye",
+  Scrolling: "arrows-vertical",
+  Touch: "hand-click",
+  Trace: "activity",
+};
+
+const BEHAVIOR = [
+  ["Click source", "Trusted", [["bh_untrusted_activation", "Script"]]],
+  [
+    "Pointer path",
+    "Not flagged",
+    [
+      ["bh_linear_path", "Straight line"],
+      ["bh_polynomial_path", "Sampled curve"],
+      ["bh_warp_click", "Jumped"],
+    ],
+  ],
+  ["Click placement", "Not flagged", [["bh_center_hit", "Exact center"]]],
+  [
+    "Reaction time",
+    "Not flagged",
+    [
+      ["bh_too_fast", "Under 120 ms"],
+      ["bh_idle_then_act", "Idle, then a jump"],
+    ],
+  ],
+  [
+    "Press length",
+    "Not flagged",
+    [
+      ["bh_instant_press", "Under 8 ms"],
+      ["bh_instant_key", "Under 8 ms"],
+    ],
+  ],
+  [
+    "Typing rhythm",
+    "Not flagged",
+    [
+      ["bh_uniform_typing", "Machine-regular"],
+      ["bh_superhuman_typing", "Superhuman"],
+    ],
+  ],
+  [
+    "Visibility",
+    "On screen",
+    [
+      ["bh_hidden_activation", "Tab hidden"],
+      ["bh_activation_unseen", "Never on screen"],
+    ],
+  ],
+  [
+    "Scrolling",
+    "Not flagged",
+    [["bh_unexplained_scroll", "No input behind it"]],
+  ],
+  ["Touch", "Not flagged", [["bh_touch_geometry", "Synthetic"]]],
+  [
+    "Trace",
+    "Fresh",
+    [
+      ["bh_replayed", "Replayed"],
+      ["bh_malformed", "Malformed"],
+      ["bh_missing", "Missing"],
+      ["bh_screen_coords_leak", "Automation path"],
+    ],
+  ],
+];
+const behavior = $derived.by(() => {
+  if (!e || e.type !== "redeem") return null;
+  const flags = new Set(e.flags ?? []);
+  const ran =
+    [...flags].some((f) => f.startsWith("bh_")) ||
+    ["report", "block"].includes(app.key?.config?.behavior);
+  if (!ran) return null;
+  return BEHAVIOR.map(([label, ok, fails]) => {
+    const hit = fails.find(([f]) => flags.has(f));
+    return { label, verdict: hit ? hit[1] : ok, bad: !!hit, id: hit?.[0] };
+  });
+});
+
+const RELAYS = {
+  tor: "Tor",
+  vpn: "VPN",
+  proxy: "Proxy",
+  datacenter: "Data center",
+};
+const kinds = $derived(res?.ipKinds ?? []);
+const relay = $derived(kinds.map((k) => RELAYS[k]).filter(Boolean));
+const clockOff = $derived(
+  !!e?.flags?.some(
+    (f) => f === "timezone_country_mismatch" || f === "timezone_area_mismatch",
+  ),
+);
+const place = $derived(
+  e
+    ? [e.city, countryName(e.country) || e.country].filter(Boolean).join(", ")
+    : "",
+);
 
 const similar = $derived(
   e
@@ -492,8 +637,8 @@ const shortcut = (ev) => {
 };
 </script>
 
-{#snippet row(label, value, filter)}
-  <div class="ed-row grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-3 py-1.5 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
+{#snippet row(label, value, filter, center = false)}
+  <div class="ed-row grid grid-cols-[6.5rem_minmax(0,1fr)] {center ? 'items-center' : 'items-baseline'} gap-3 py-1.5 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
     <dt class="text-xs text-muted-foreground">{label}</dt>
     <dd class="min-w-0 text-sm break-words tabular-nums">
       {#if filter}
@@ -549,6 +694,7 @@ const shortcut = (ev) => {
 
 <Drawer
   bind:open
+  docked
   title={!solve && !timedOut && e && issued(e) ? kind[0] : decision ? decision[0] : "Event"}
   titleClass={!solve && !timedOut && e && issued(e) ? "" : decision ? decision[1] : ""}
   description={e ? (solve || issued(e) ? shortFmt.format(new Date(e.ts)) : `${kind[0]}, ${shortFmt.format(new Date(e.ts))}`) : "Loading the event"}
@@ -579,13 +725,14 @@ const shortcut = (ev) => {
         {#if e}
           {@const v = res.related.visitor}
           {@const flags = e.flags ?? []}
+          {@const line = Math.round((app.key?.config?.behaviorThreshold ?? catalog.risk.threshold) * 100)}
           <div class="flex flex-col">
             {#if timedOut}
               <p class="pb-3 text-pretty">Nothing solved this challenge within 15 minutes, so it expired.</p>
             {:else if !solve && !issued(e) && e.outcome === "pass"}
               <p class="pb-3 text-pretty">{eventSentence(e)}</p>
             {/if}
-            <div class="flex flex-wrap items-center gap-2 pb-5">
+            <div class="-mt-1 flex flex-wrap items-center gap-2 pb-4">
               {#if e.ip}
                 <div class="flex">
                   <Tip side="bottom">
@@ -645,6 +792,89 @@ const shortcut = (ev) => {
                 </Menu>
               {/if}
             </div>
+
+
+              {#if scores.length}
+                {@const weighted = signals.filter((s) => s.w != null)}
+                {@const capped = e.score != null && weighted.length > 0 && weighted.every((s) => s.strength !== "strong") && Math.round(e.score * 100) === Math.round(catalog.risk.weakCap * 100)}
+                <section class="-mx-5 flex flex-col gap-3 border-t border-border px-5 py-4" aria-label="Scores">
+                  <dl class="flex flex-wrap gap-x-8 gap-y-3">
+                    {#each scores as [label, about, value] (label)}
+                      {@const lvl = riskLevel(value)}
+                      <div class="flex items-center gap-3" title={about}>
+                        <ScoreRing {value} label={label === "Bot" ? "Bot score" : `${label} risk`} size="md" />
+                        <div class="flex min-w-0 flex-col">
+                          <dt class="text-sm font-medium">{label === "Bot" ? "Bot score" : `${label} risk`}</dt>
+                          <dd class="text-xs">
+                            <span class={lvl[2]}>{lvl[1]}</span>{#if label === "Bot"}<span class="text-muted-foreground">, blocks at {line}</span>{/if}
+                          </dd>
+                        </div>
+                      </div>
+                    {/each}
+                  </dl>
+                  {#if capped}
+                    <p class="text-xs text-pretty text-muted-foreground">Only weak signals fired, so the bot score stops at {Math.round(e.score * 100)}.</p>
+                  {/if}
+                </section>
+              {/if}
+
+              {#if e.agent}
+                <section class="-mx-5 flex items-start gap-3.5 border-t border-border px-5 py-4" aria-label="AI agent">
+                  <span class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted"><AgentIcon id={e.agent} size={26} /></span>
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span class="flex items-center gap-2 text-base font-semibold">{agentName(e.agent)}{#if e.agent_verified}<Icon name="check" size={14} class="text-info" />{/if}</span>
+                    <span class="text-xs text-muted-foreground">{e.agent_confidence ? `${e.agent_confidence.charAt(0).toUpperCase()}${e.agent_confidence.slice(1)} confidence` : "AI agent"}{e.agent_verified ? ", signature verified" : ""}</span>
+                  </div>
+                  <Button size="sm" variant="ghost" onclick={() => onfilter(`agent:${e.agent}`)}>Show its events</Button>
+                </section>
+              {/if}
+
+              {#each impact as [label, list] (label)}
+                <section class="-mx-5 flex flex-col border-t border-border px-5 py-4" aria-label={label}>
+                  <h3 class="flex items-center gap-2 pb-1.5 text-sm font-semibold">
+                    <span class="size-2 rounded-full {label === 'High impact' ? 'bg-destructive' : label === 'Medium impact' ? 'bg-warning' : 'bg-muted-foreground'}" aria-hidden="true"></span>
+                    {label}
+                    <span class="font-normal text-muted-foreground tabular-nums">{list.length}</span>
+                  </h3>
+                  <ul class="-mx-2 flex flex-col">
+                    {#each list as s, i (s.id)}
+                      <li class="ed-step" style="--i: {i}">
+                        <button
+                          type="button"
+                          class="trail flex w-full cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:bg-muted"
+                          title="Show events with this signal"
+                          onclick={() => onfilter(`flag:${s.id}`)}
+                        >
+                          <span class="flex min-w-0 flex-1 flex-col">
+                            <span class="text-pretty">{s.text}</span>
+                            <span class="text-xs text-muted-foreground">{s.group ?? "Signal"}</span>
+                          </span>
+                          {#if s.w != null}
+                            <span class="flex h-lh shrink-0 items-center text-xs whitespace-nowrap text-muted-foreground tabular-nums">Weight {s.w}</span>
+                          {/if}
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                </section>
+              {/each}
+
+              {#if behavior}
+                <section class="-mx-5 flex flex-col px-5 pt-1 pb-4" aria-labelledby="ed-behavior">
+                  <h3 id="ed-behavior" class="pb-2.5 text-sm font-semibold">Interaction</h3>
+                  <dl class="grid overflow-hidden rounded-lg border border-border sm:grid-cols-2">
+                    {#each behavior as b (b.label)}
+                      <div class="flex items-center justify-between gap-3 border-border px-3 py-2 not-last:border-b sm:nth-last-2:odd:border-b-0 sm:odd:border-e">
+                        <dt class="flex items-center gap-2 text-xs text-muted-foreground"><Icon name={BEHAVIOR_ICONS[b.label] ?? "activity"} size={14} class="shrink-0" />{b.label}</dt>
+                        <dd class="flex items-center gap-1.5 text-xs font-medium {b.bad ? 'text-destructive' : b.verdict === 'Not flagged' ? 'font-normal text-muted-foreground' : 'text-foreground'}">
+                          {b.verdict}
+                          {#if b.bad}<Icon name="alert" size={12} />{/if}
+                        </dd>
+                      </div>
+                    {/each}
+                  </dl>
+                </section>
+              {/if}
 
             {#if steps}
               <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
@@ -717,210 +947,83 @@ const shortcut = (ev) => {
               </section>
             {/if}
 
-            <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
-              {@render section("What happened")}
-              <dl class="flex flex-col">
-                {#if account}
-                  {#snippet accountValue()}
-                    <span class="block truncate" title={account}>{accountLabels[account] ?? "Unknown user"}</span>
-                    <button type="button" class="cursor-pointer text-xs text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground" onclick={() => openAccount(account)}>Open account</button>
-                  {/snippet}
-                  {@render row("Account", accountValue, `account:${account}`)}
-                {/if}
-                {#if e.reason && e.reason !== "rate_limited"}
-                  {#snippet reason()}{reasonLabel(e.reason)}{/snippet}
-                  {@render row("Reason", reason, `reason:${e.reason}`)}
-                {/if}
-                {#if e.solve_ms != null && !steps?.some((x) => x.type === "redeem" && x.outcome === "pass")}
-                  {#snippet solve()}{(e.solve_ms / 1000).toFixed(2)}s{/snippet}
-                  {@render row("Solve time", solve)}
-                {/if}
-                {#if e.agent}
-                  {#snippet agent()}
-                    <span class="inline-flex items-center gap-2 align-middle"><AgentIcon id={e.agent} size={14} />{agentName(e.agent)}</span>
-                    <span class="block text-xs text-muted-foreground">{e.agent_confidence ? `${e.agent_confidence.charAt(0).toUpperCase()}${e.agent_confidence.slice(1)} confidence` : ""}{e.agent_verified ? ", signature verified" : ""}</span>
-                  {/snippet}
-                  {@render row("AI agent", agent, `agent:${e.agent}`)}
-                {/if}
-                {#if e.verdict && e.verdict !== "ok" && !e.reason}
-                  {#snippet verdict()}{e.verdict === "ok" ? "OK" : `${e.verdict.charAt(0).toUpperCase()}${e.verdict.slice(1)}`}{/snippet}
-                  {@render row("Verdict", verdict)}
-                {/if}
-                {#if e.rule}
-                  {#snippet rule()}{e.rule}{/snippet}
-                  {@render row("Rule", rule, `rule:${e.rule}`)}
-                {/if}
-                {#if metricValues.length}
-                  {#snippet metrics()}
-                    {#each metricValues as m (m.id)}
-                      <span class="flex items-baseline justify-between gap-3">
-                        <a href="#/keys/{siteKey}/metrics" class="min-w-0 truncate outline-none focus-visible:underline [@media(hover:hover)]:hover:underline" title={catalog.fields[`metric:${m.metric}`]?.label ?? m.metric}>{catalog.fields[`metric:${m.metric}`]?.label ?? m.metric}</a>
-                        <span class="shrink-0 font-medium tabular-nums">{m.value}</span>
-                      </span>
-                    {/each}
-                  {/snippet}
-                  {@render row(metricValues.length > 1 ? "Metrics" : "Metric", metrics)}
-                {/if}
-                {#if e.protocol}
-                  {#snippet protocol()}{({ hashwx: "HashWX", "sha256-pow": "SHA-256" })[e.protocol] ?? e.protocol}{/snippet}
-                  {@render row("Protocol", protocol)}
-                {/if}
-              </dl>
-            </section>
 
-            {#if e.score != null || flags.length}
-              {@const pct = e.score == null ? null : Math.round(e.score * 100)}
-              {@const line = Math.round((app.key?.config?.behaviorThreshold ?? catalog.risk.threshold) * 100)}
-              {@const tone = pct >= line ? ["text-destructive", "bg-destructive"] : pct >= 40 ? ["text-warning", "bg-warning"] : ["text-success", "bg-success"]}
-              {@const weighted = signals.filter((s) => s.w != null)}
-              {@const capped = pct != null && weighted.length > 0 && weighted.every((s) => s.strength !== "strong") && pct === Math.round(catalog.risk.weakCap * 100)}
-              <section class="-mx-5 flex flex-col border-t border-border px-5 py-4" aria-labelledby="ed-risk">
-                <div class="flex items-baseline justify-between gap-3">
-                  <h3 id="ed-risk" class="text-sm font-semibold">{flags.length ? "Why" : "Risk"}</h3>
-                  {#if pct != null}
-                    <span class="flex items-baseline gap-2 text-xs text-muted-foreground">
-                      {scoreWord(e.score)}
-                      <span class="text-base font-semibold {tone[0]} tabular-nums">{pct}</span>
-                    </span>
-                  {/if}
-                </div>
-                {#if pct != null}
-                  <div class="relative mt-2.5 mb-7" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct} aria-label="Risk, blocks at {line}">
-                    <div class="h-1.5 overflow-hidden rounded-full bg-muted">
-                      <div class="ed-fill h-full origin-left rounded-full {tone[1]}" style="width: {Math.max(pct, 1.5)}%"></div>
-                    </div>
-                    <span class="absolute -top-1 h-3.5 w-px bg-foreground/60" style="left: {line}%" aria-hidden="true"></span>
-                    <span class="absolute top-3 -translate-x-1/2 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums" style="left: {line}%" aria-hidden="true">Blocks at {line}</span>
-                  </div>
-                {/if}
-                {#if signals.length}
-                  <ul class="-mx-2 flex flex-col">
-                    {#each signals as s, i (s.id)}
-                      <li class="ed-step" style="--i: {i}">
-                        <button
-                          type="button"
-                          class="trail flex w-full cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:bg-muted"
-                          title="Show events with this signal"
-                          onclick={() => onfilter(`flag:${s.id}`)}
-                        >
-                        <span class="flex min-w-0 flex-1 flex-col">
-                          <span class="text-pretty">{s.text}</span>
-                          <span class="text-xs text-muted-foreground">{s.group ?? "Signal"}{s.strength === "strong" ? ", strong" : ""}</span>
-                        </span>
-                        {#if s.w != null}
-                          <span class="flex h-lh shrink-0 items-center gap-2">
-                            <span class="h-1 w-10 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                              <span class="ed-fill block h-full origin-left rounded-full {s.strength === 'strong' ? 'bg-warning' : 'bg-muted-foreground'}" style="width: {s.w}%; --i: {i}"></span>
-                            </span>
-                            <span class="text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">Weight {s.w}</span>
-                          </span>
-                        {/if}
-                        </button>
-                      </li>
-                    {/each}
-                  </ul>
-                {:else if pct != null}
-                  <p class="text-xs text-muted-foreground">No signals fired.</p>
-                {/if}
-                {#if capped}
-                  <p class="pt-1.5 text-xs text-muted-foreground text-pretty">Only weak signals fired, so the risk stops at {pct}.</p>
-                {/if}
-              </section>
-            {/if}
-
-            {#if ctx && (ctx.ip || ctx.visitor || ctx.network)}
-              <History {ctx} {siteKey} />
-            {/if}
-
-            <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
-              {@render section("Visitor")}
-              <dl class="flex flex-col">
-                {#if e.ip}
-                  {#snippet ip()}
-                    <span class="flex items-center gap-2">
-                      <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span class="font-mono text-xs">{e.ip}</span>
-                      {#if e.country}
-                        <span class="flex items-center gap-1.5 text-muted-foreground">
-                          {#if flagUrl(e.country)}
-                            <img
-                              src={flagUrl(e.country)}
-                              alt=""
-                              class="size-4 rounded-full object-cover"
-                              width="16"
-                              height="16"
-                              onerror={(ev) => (ev.currentTarget.style.visibility = "hidden")}
-                            />
+              {#if e.ip}
+                {@const hasMap = e.lat != null && e.lon != null}
+                <section class="@container -mx-5 flex flex-col border-t border-border px-5 py-4" aria-labelledby="ed-ip">
+                  <h3 id="ed-ip" class="pb-2 text-sm font-semibold">IP</h3>
+                  <div class="grid gap-4 {hasMap ? '@[30rem]:grid-cols-[minmax(0,1fr)_11rem]' : ''}">
+                    <div class="flex min-w-0 flex-col gap-3">
+                    <dl class="flex min-w-0 flex-col">
+                      {#snippet fact(label, value)}
+                        <div class="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-3 py-1.5">
+                          <dt class="text-muted-foreground">{label}</dt>
+                          <dd class="flex min-w-0 items-center gap-2">{@render value()}</dd>
+                        </div>
+                      {/snippet}
+                      {#snippet address()}
+                        <span class="truncate font-mono text-xs">{e.ip}</span>
+                        {#if blocked}<span class="ed-swap shrink-0 rounded-sm bg-destructive/12 px-1.5 text-xs leading-5 font-medium text-destructive">Blocked</span>{/if}
+                        <CopyButton text={e.ip} label="Copy IP" size="icon-xs" class="ed-copy -my-1 text-muted-foreground" />
+                      {/snippet}
+                      {@render fact("Address", address)}
+                      {#snippet network()}
+                        {#if e.asn_org}
+                          {#if e.asn}<span class="flex shrink-0"><AsnIcon asn={e.asn} size={16} /></span>{/if}
+                          <button type="button" class="ev-filter min-w-0 cursor-pointer truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring" title="Show events from {e.asn_org}" onclick={() => onfilter(`asn_org:${e.asn_org}`)}>{e.asn_org}</button>
+                          {#if e.asn}<span class="shrink-0 text-faint-foreground tabular-nums">AS{e.asn}</span>{/if}
+                        {:else}<span class="text-muted-foreground">Unknown</span>{/if}
+                      {/snippet}
+                      {@render fact("Network", network)}
+                      {#snippet location()}
+                        {#if e.country}
+                          {#if flagUrl(e.country)}<img src={flagUrl(e.country)} alt="" class="h-3.5 w-[18px] shrink-0 rounded-[2px] object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10" width="18" height="14" />{/if}
+                          <button type="button" class="ev-filter min-w-0 cursor-pointer truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring" title="Show events from {countryName(e.country)}" onclick={() => onfilter(`country:${e.country}`)}>{place}</button>
+                          {#if relay.length}
+                            <Tip side="top">
+                              {#snippet content()}<span class="block max-w-56 text-pretty">The IP belongs to a {relay.join(" or ").toLowerCase()} network, so the visitor is likely somewhere else.</span>{/snippet}
+                              {#snippet children(props)}
+                                <button {...props} type="button" class="flex shrink-0 cursor-default rounded-sm text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="The IP belongs to a {relay.join(' or ').toLowerCase()} network, so the visitor is likely somewhere else."><Icon name="alert" size={14} /></button>
+                              {/snippet}
+                            </Tip>
                           {/if}
-                          {filterValueLabel("country", e.country)}
-                        </span>
-                      {/if}
-                      {#if blocked}<span class="ed-swap rounded-sm bg-destructive/12 px-1.5 text-xs leading-5 font-medium text-destructive">Blocked</span>{/if}
-                      </span>
-                      <CopyButton text={e.ip} label="Copy IP" size="icon-xs" class="ed-copy -my-1 ms-auto text-muted-foreground" />
-                    </span>
-                  {/snippet}
-                  {@render row("IP", ip)}
-                {/if}
-                {#if e.asn_org}
-                  {#snippet net()}{e.asn_org} {#if e.asn}<span class="text-muted-foreground">AS{e.asn}</span>{/if}{/snippet}
-                  {@render row("Network", net, `asn_org:${e.asn_org}`)}
-                {/if}
-                {#if e.browser || e.os || e.platform}
-                  {#snippet client()}{[e.browser, e.os, e.platform].filter(Boolean).join(", ")}{/snippet}
-                  {@render row("Browser", client, e.browser && `browser:${e.browser}`)}
-                {/if}
-                {#if e.origin}
-                  {#snippet origin()}{e.origin}{/snippet}
-                  {@render row("Website", origin, `origin:${e.origin}`)}
-                {/if}
-                {#if e.path}
-                  {#snippet path()}<span class="break-all">{e.path}</span>{/snippet}
-                  {@render row("Path", path, `path:${e.path}`)}
-                {/if}
-                {#if e.lang}
-                  {#snippet lang()}{filterValueLabel("lang", e.lang)}{/snippet}
-                  {@render row("Language", lang, `lang:${e.lang}`)}
-                {/if}
-                {#if e.ua}
-                  {#snippet ua()}<span class="text-xs text-muted-foreground">{e.ua}</span>{/snippet}
-                  {@render row("User agent", ua)}
-                {/if}
-                {#if e.fp}
-                  {#snippet fp()}
-                    <span class="flex items-center gap-2">
-                      <span class="min-w-0 truncate font-mono text-xs">{e.fp}</span>
-                      <CopyButton text={e.fp} label="Copy visitor ID" size="icon-xs" class="ed-copy -my-1 ms-auto text-muted-foreground" />
-                    </span>
-                  {/snippet}
-                  {@render row("Visitor ID", fp)}
-                {/if}
-              </dl>
-            </section>
+                        {:else}<span class="text-muted-foreground">Unknown</span>{/if}
+                      {/snippet}
+                      {@render fact("Location", location)}
+                    </dl>
+                    <ul class="grid grid-cols-2 overflow-hidden rounded-lg border border-border" aria-label="IP checks">
+                      {#each [...Object.entries(RELAYS).map(([k, label]) => [k, { tor: "lock", vpn: "shield", proxy: "server", datacenter: "database" }[k], kinds.includes(k), `${label} detected`, `No ${k === "vpn" || k === "tor" ? label : label.toLowerCase()}`]), ["clock", "clock", clockOff, "Clock is off", "Clock matches"]] as [k, icon, hit, yes, no] (k)}
+                        <li class="flex min-w-0 items-center gap-2 border-border px-3 py-1.5 text-xs not-last:border-b odd:not-last:border-e last:odd:col-span-2 {hit ? 'font-medium text-warning' : 'text-muted-foreground'}">
+                          <Icon name={icon} size={14} class="shrink-0" />
+                          <span class="min-w-0 flex-1 truncate">{hit ? yes : no}</span>
+                          {#if !hit}<Icon name="check" size={13} class="shrink-0 text-success" />{/if}
+                        </li>
+                      {/each}
+                    </ul>
+                    </div>
+                    {#if hasMap}
+                      <figure class="flex min-h-40 flex-col overflow-hidden rounded-lg border border-border">
+                        <div class="relative flex-1 bg-foreground/[0.03]">
+                          {#await ipMap then { default: IpMap }}
+                            <div class="absolute inset-0"><IpMap lat={e.lat} lon={e.lon} label={e.city || countryName(e.country)} /></div>
+                          {/await}
+                        </div>
+                        <figcaption class="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1.5 text-xs">
+                          <span class="tabular-nums">{Math.abs(e.lat).toFixed(2)} {e.lat >= 0 ? "N" : "S"}, {Math.abs(e.lon).toFixed(2)} {e.lon >= 0 ? "E" : "W"}</span>
+                          <a class="flex items-center text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground" href="https://www.openstreetmap.org/?mlat={e.lat}&mlon={e.lon}#map=10/{e.lat}/{e.lon}" target="_blank" rel="noreferrer" aria-label="Open in OpenStreetMap" title="Open in OpenStreetMap"><Icon name="external" size={13} /></a>
+                        </figcaption>
+                      </figure>
+                    {/if}
+                  </div>
+                </section>
+              {/if}
 
-            {#if res.related.chain.length && !steps}
-              <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
-                {@render section("Same token")}
-                {@render mini(res.related.chain.map((x) => ({ id: x.id, ts: x.ts, main: x, client: x, events: [x] })))}
-              </section>
-            {/if}
 
-            {#if (v && v.solved + v.failed + v.blocked + v.limited > 0) || ipGroups.length}
-              <section class="-mx-5 flex flex-col border-t border-border px-5 py-4" aria-labelledby="ed-around">
-                <h3 id="ed-around" class="pb-1.5 text-sm font-semibold">Around this event</h3>
-                {#if v}
-                  <h4 class="pb-1 text-xs text-muted-foreground">This visitor, within a day of this event</h4>
-                  <dl class="flex flex-wrap gap-x-5 gap-y-1 pb-3 text-xs" aria-label="This visitor within a day of this event">
-                    {#each [["Solved", v.solved, "text-foreground"], ["Failed", v.failed, "text-destructive"], ["Blocked", v.blocked, "text-destructive"], ["Rate limited", v.limited, "text-violet"]] as [label, n, tone] (label)}
-                      <div class="flex items-baseline gap-1.5">
-                        <dt class="text-muted-foreground">{label}</dt>
-                        <dd class="font-medium tabular-nums {n ? tone : 'text-faint-foreground'}">{compact(n)}</dd>
-                      </div>
-                    {/each}
-                  </dl>
-                {/if}
+
+              {#if (ctx && (ctx.ip || ctx.visitor || ctx.network)) || (v && v.solved + v.failed + v.blocked + v.limited > 1) || ipGroups.length}
+                <History ctx={ctx ?? {}} {siteKey} day={v && v.solved + v.failed + v.blocked + v.limited > 1 ? { ...v, total: v.solved + v.failed + v.blocked + v.limited } : null}>
                 {#if ipGroups.length}
-                  <h4 class="pb-1 text-xs text-muted-foreground {v ? 'pt-1' : ''}">This IP over {span.label}</h4>
+                  <h4 class="pb-1 text-xs text-muted-foreground pt-2">This IP over {span.label}</h4>
                   <div class="relative mt-1 h-10" role="group" aria-label="Events from this IP over {span.label}">
                     <span class="absolute inset-x-0 top-4 h-px bg-border" aria-hidden="true"></span>
                     <span class="absolute top-1.5 h-5 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style="left: {span.at}%" aria-hidden="true"></span>
@@ -949,9 +1052,124 @@ const shortcut = (ev) => {
                   <h4 class="pt-4 pb-1 text-xs text-muted-foreground">Other events from this IP</h4>
                   {@render mini(ipSolves, true)}
                 {/if}
+                </History>
+              {/if}
+            {#if res.related.chain.length && !steps}
+              <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
+                {@render section("Same token")}
+                {@render mini(res.related.chain.map((x) => ({ id: x.id, ts: x.ts, main: x, client: x, events: [x] })))}
               </section>
             {/if}
 
+              <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
+                {@render section("Device")}
+                <dl class="flex flex-col">
+                  {#if e.browser || e.os || e.platform}
+                    {#snippet client()}
+                      <span class="flex items-center gap-2">
+                        {#if LOGOS[BROWSER_LOGOS[e.browser]]}<svg class="shrink-0 text-muted-foreground" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={LOGOS[BROWSER_LOGOS[e.browser]]} /></svg>{/if}
+                        {#if LOGOS[OS_LOGOS[e.os]]}<svg class="shrink-0 text-muted-foreground" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={LOGOS[OS_LOGOS[e.os]]} /></svg>{/if}
+                        <span class="min-w-0">{[e.browser, e.os, e.platform].filter(Boolean).join(", ")}</span>
+                      </span>
+                    {/snippet}
+                    {@render row("Browser", client, e.browser && `browser:${e.browser}`)}
+                  {/if}
+                  {#if e.lang}
+                    {#snippet lang()}{filterValueLabel("lang", e.lang)}{/snippet}
+                    {@render row("Language", lang, `lang:${e.lang}`)}
+                  {/if}
+                  {#if e.tz}
+                    {#snippet zone()}
+                      {e.tz.replaceAll("_", " ")}<span class="text-muted-foreground tabular-nums">, {new Intl.DateTimeFormat(undefined, { timeZone: e.tz, hour: "numeric", minute: "2-digit" }).format(e.ts)} there</span>
+                    {/snippet}
+                    {@render row("Timezone", zone)}
+                  {/if}
+                  {#if e.ua}
+                    {#snippet ua()}<span class="text-xs text-muted-foreground">{e.ua}</span>{/snippet}
+                    {@render row("User agent", ua)}
+                  {/if}
+                  {#if e.fp}
+                    {#snippet fp()}
+                      <span class="flex items-center gap-2">
+                        <Pawprint device={e} fp={e.fp} href={accountsOn(siteKey) ? pageHref(`/keys/${siteKey}/devices/${e.fp}`) : null} class="-my-1" />
+                        <CopyButton text={e.fp} label="Copy pawprint" size="icon-xs" class="ed-copy -my-1 ms-auto text-muted-foreground" />
+                      </span>
+                    {/snippet}
+                    {@render row("Pawprint", fp, null, true)}
+                  {/if}
+                  {#if e.origin}
+                    {#snippet origin()}{e.origin}{/snippet}
+                    {@render row("Website", origin, `origin:${e.origin}`)}
+                  {/if}
+                  {#if e.path}
+                    {#snippet path()}<span class="break-all">{e.path}</span>{/snippet}
+                    {@render row("Path", path, `path:${e.path}`)}
+                  {/if}
+                </dl>
+              </section>
+            <section class="-mx-5 flex flex-col border-t border-border px-5 py-4">
+              {@render section("What happened")}
+              <dl class="flex flex-col">
+                {#snippet kindValue()}{kindOf(e)[0]}{/snippet}
+                {@render row("Type", kindValue)}
+                {#snippet when()}<span class="tabular-nums">{fullFmt.format(new Date(e.ts))}</span>{/snippet}
+                {@render row("Time", when)}
+                {#if account}
+                  {#snippet accountValue()}
+                    <span class="block truncate" title={account}>{accountLabels[account] ?? "Unknown user"}</span>
+                    <button type="button" class="cursor-pointer text-xs text-muted-foreground underline decoration-border underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:text-foreground" onclick={() => openAccount(account)}>Open account</button>
+                  {/snippet}
+                  {@render row("Account", accountValue, `account:${account}`)}
+                {/if}
+                {#if e.reason && e.reason !== "rate_limited"}
+                  {#snippet reason()}{reasonLabel(e.reason)}{/snippet}
+                  {@render row("Reason", reason, `reason:${e.reason}`)}
+                {/if}
+                {#if e.solve_ms != null}
+                  {#snippet solve()}{(e.solve_ms / 1000).toFixed(2)}s{/snippet}
+                  {@render row("Solve time", solve)}
+                {/if}
+                {#if e.verdict && e.verdict !== "ok" && !e.reason}
+                  {#snippet verdict()}{e.verdict === "ok" ? "OK" : `${e.verdict.charAt(0).toUpperCase()}${e.verdict.slice(1)}`}{/snippet}
+                  {@render row("Verdict", verdict)}
+                {/if}
+                {#if e.rule}
+                  {#snippet rule()}{e.rule}{/snippet}
+                  {@render row("Rule", rule, `rule:${e.rule}`)}
+                {/if}
+                {#if metricValues.length}
+                  {#snippet metrics()}
+                    {#each metricValues as m (m.id)}
+                      <span class="flex items-baseline justify-between gap-3">
+                        <a href={pageHref(`/keys/${siteKey}/metrics`)} class="min-w-0 truncate outline-none focus-visible:underline [@media(hover:hover)]:hover:underline" title={catalog.fields[`metric:${m.metric}`]?.label ?? m.metric}>{catalog.fields[`metric:${m.metric}`]?.label ?? m.metric}</a>
+                        <span class="shrink-0 font-medium tabular-nums">{m.value}</span>
+                      </span>
+                    {/each}
+                  {/snippet}
+                  {@render row(metricValues.length > 1 ? "Metrics" : "Metric", metrics)}
+                {/if}
+                {#if e.protocol}
+                  {#snippet protocol()}{({ hashwx: "HashWX", "sha256-pow": "SHA-256" })[e.protocol] ?? e.protocol}{/snippet}
+                  {@render row("Protocol", protocol)}
+                {/if}
+                {#if e.token_id}
+                  {#snippet token()}
+                    <span class="flex items-center gap-2">
+                      <span class="min-w-0 truncate font-mono text-xs">{e.token_id}</span>
+                      <CopyButton text={e.token_id} label="Copy token ID" size="icon-xs" class="ed-copy -my-1 ms-auto text-muted-foreground" />
+                    </span>
+                  {/snippet}
+                  {@render row("Token", token)}
+                {/if}
+                {#snippet eventId()}
+                  <span class="flex items-center gap-2">
+                    <span class="min-w-0 truncate font-mono text-xs">{e.id}</span>
+                    <CopyButton text={e.id} label="Copy event ID" size="icon-xs" class="ed-copy -my-1 ms-auto text-muted-foreground" />
+                  </span>
+                {/snippet}
+                {@render row("Event ID", eventId)}
+              </dl>
+            </section>
             <details class="group -mx-5 -mb-5 flex flex-col border-t border-border px-5 py-3">
               <summary
                 class="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"

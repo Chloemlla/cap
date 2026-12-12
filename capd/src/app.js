@@ -44,6 +44,7 @@ import valkeyRateLimit from "./ratelimit.js";
 import { endSessionsOnKeyChange, resealStored } from "./reseal.js";
 import { reviewRoutes } from "./review-routes.js";
 import { server } from "./server.js";
+import { loadServerSettings } from "./server-settings.js";
 import {
   checkCorsOrigin,
   corsTarget,
@@ -62,6 +63,7 @@ import { siteverifyServer } from "./siteverify.js";
 import { startUpdateCheck } from "./update-check.js";
 
 export async function startup() {
+  await loadServerSettings();
   await initEvents();
   await migrateLegacyBlocks().catch((e) =>
     console.warn("[cap] blocklist migration:", e.message),
@@ -134,6 +136,25 @@ const loginBackgroundServer = new Elysia({ name: "cap-login-background" })
   });
 
 export function createApp(options = {}, { docs = true } = {}) {
+  const dashboardPage = async ({ cookie, set, path }) => {
+    const base = "../".repeat(path.split("/").length - 2) || "./";
+    if (cookie.cap_authed?.value === "yes")
+      return servePage("index.html", set, undefined, base);
+    await loadLoginBackground().catch(() => {});
+    const loginBackground = publicLoginBackground();
+    return servePage(
+      "login.html",
+      set,
+      {
+        loginBackground,
+        preload:
+          loginBackground.mode === "image"
+            ? `${base}login-background?v=${loginBackground.version}`
+            : undefined,
+      },
+      base,
+    );
+  };
   const app = new Elysia(options);
   if (docs)
     app.use(
@@ -293,19 +314,13 @@ export function createApp(options = {}, { docs = true } = {}) {
     .use(publicStatic)
     .use(healthServer)
     .use(loginBackgroundServer)
-    .get("/", async ({ cookie, set }) => {
-      if (cookie.cap_authed?.value === "yes")
-        return servePage("index.html", set);
-      await loadLoginBackground().catch(() => {});
-      const loginBackground = publicLoginBackground();
-      return servePage("login.html", set, {
-        loginBackground,
-        preload:
-          loginBackground.mode === "image"
-            ? `./login-background?v=${loginBackground.version}`
-            : undefined,
-      });
-    })
+    .get("/", dashboardPage)
+    .get("/keys/*", dashboardPage)
+    .get("/settings", dashboardPage)
+    .get("/settings/*", dashboardPage)
+    .get("/api", dashboardPage)
+    .get("/projects/*", dashboardPage)
+    .get("/oauth/:id", dashboardPage)
     .use(instanceEvents)
     .use(auditHook)
     .use(auth)

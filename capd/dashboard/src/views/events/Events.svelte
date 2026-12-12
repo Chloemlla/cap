@@ -1,6 +1,7 @@
 <script>
 import { onMount, tick, untrack } from "svelte";
 import { cubicOut } from "svelte/easing";
+import AgentIcon from "../../components/cap/AgentIcon.svelte";
 import {
   Button,
   Checkbox,
@@ -43,15 +44,23 @@ import {
 import { compact, fullFmt, latency } from "../../lib/format.js";
 import { countryName, flagUrl } from "../../lib/geo.js";
 import { samples } from "../../lib/samples.js";
-import { app, navigate } from "../../lib/state.svelte.js";
+import {
+  app,
+  hashFilters,
+  navigate,
+  setQuery,
+  toQuery,
+} from "../../lib/state.svelte.js";
 import { provideCommands, toast } from "../../lib/ui.svelte.js";
 import { scrollToTop } from "../../lib/utils.js";
 import TopView, {
   TOP_DIMS,
   TOP_SAMPLE,
 } from "../../polish/events/TopView.svelte";
+import Peek from "../accounts/Peek.svelte";
 import AsnIcon from "../activity/AsnIcon.svelte";
 import WorldMap from "../activity/WorldMap.svelte";
+import { accountsOn } from "../keyTabs.js";
 import AddToListModal from "./AddToListModal.svelte";
 import EventDrawer from "./EventDrawer.svelte";
 import Histogram from "./Histogram.svelte";
@@ -186,13 +195,13 @@ const splitPreset = (all) => {
   };
 };
 
-const initial = splitPreset(app.eventsPreset ?? []);
-app.eventsPreset = null;
+let written = app.route.query ?? "";
+const initial = splitPreset(hashFilters(written));
 
 let range = $state(initial.range ?? "24h");
 let outcome = $state(initial.outcome);
 let filters = $state(initial.rest);
-let q = $state("");
+let q = $state(new URLSearchParams(written).get("q") ?? "");
 let expanded = $state(new Set());
 let rows = $state([]);
 let cursor = $state(null);
@@ -638,18 +647,38 @@ $effect(() =>
 );
 
 $effect(() => {
-  const preset = app.eventsPreset;
-  if (!preset) return;
-  app.eventsPreset = null;
+  const query = app.route.query ?? "";
   untrack(() => {
-    const next = splitPreset(preset);
+    if (query === written) return;
+    written = query;
+    const next = splitPreset(hashFilters(query));
     outcome = next.outcome;
     filters = next.rest;
-    range = next.range ?? range;
-    q = "";
+    range = next.range ?? "24h";
+    q = new URLSearchParams(query).get("q") ?? "";
     if (next.slice)
       load().then(() => pickBucket(next.slice.from, next.slice.to));
     else load();
+  });
+});
+
+$effect(() => {
+  const query = toQuery([
+    ...filters.map((f) => ["f", f]),
+    ...(outcome === "all" ? [] : [["f", `outcome:${outcome}`]]),
+    ...(q ? [["q", q]] : []),
+    ...(custom
+      ? [
+          ["from", custom.from],
+          ["to", custom.to],
+        ]
+      : range === "24h"
+        ? []
+        : [["range", range]]),
+  ]);
+  untrack(() => {
+    written = query;
+    setQuery(query);
   });
 });
 
@@ -990,11 +1019,13 @@ const rowClick = (id) => (node) => {
     <TableCell class="whitespace-nowrap max-sm:hidden">
       {#if !child}
         <span class="block {decision[1]}">{decision[0]}</span>
-        {#if note}<span class="ev-sub block max-w-44 truncate text-xs text-muted-foreground" title={note}>{note}</span>{/if}
+        {#if note && !g?.timedOut && e.type !== "gate" && !e.rule && e.agent}
+          <span class="ev-sub flex max-w-36 items-center gap-1.5 text-xs text-muted-foreground" title={note}><AgentIcon id={e.agent} size={12} /><span class="truncate">{note}</span></span>
+        {:else if note}<span class="ev-sub block max-w-36 truncate text-xs text-muted-foreground" title={note}>{note}</span>{/if}
       {/if}
     </TableCell>
     <TableCell class="py-1.5! max-md:hidden">{#if score != null && !child}{@render ring(score)}{/if}</TableCell>
-    <TableCell class="w-full max-w-0 max-sm:ps-6">
+    <TableCell class="w-full max-w-0 min-w-56 max-sm:ps-6 max-sm:min-w-0">
       <button
         type="button"
         class="ev-main flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-sm text-left outline-none {child ? 'ps-[38px]' : ''}"
@@ -1021,20 +1052,43 @@ const rowClick = (id) => (node) => {
       {#if !child}
       {#if who.ip && who.type !== "siteverify"}
         <span class="flex min-w-0 flex-col">
-          <button
-            type="button"
-            class="ev-filter cursor-pointer self-start rounded-sm font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            title="Show only events from {who.ip}"
-            onclick={() => addFilter(`ip:${who.ip}`)}
-          >{who.ip}</button>
-          {#if who.browser}<span class="ev-sub text-xs text-muted-foreground">{who.browser}{who.os ? ` on ${who.os}` : ""}</span>{/if}
+          {#snippet ipButton(props = {})}
+            <button
+              {...props}
+              type="button"
+              class="ev-filter cursor-pointer self-start rounded-sm font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={props["data-slot"] ? undefined : `Show only events from ${who.ip}`}
+              onclick={() => addFilter(`ip:${who.ip}`)}
+            >{who.ip}</button>
+          {/snippet}
+          <span class="flex min-w-0 items-center gap-1.5">
+            {#if who.country && flagUrl(who.country)}
+              <img
+                src={flagUrl(who.country)}
+                alt={countryName(who.country)}
+                title={countryName(who.country)}
+                class="h-2.5 w-3.5 shrink-0 rounded-[2px] object-cover outline outline-1 -outline-offset-1 outline-black/10 xl:hidden dark:outline-white/10"
+                width="14"
+                height="10"
+              />
+            {/if}
+            {#if who.asn}
+              <span class="flex shrink-0 max-xl:hidden" title={who.asn_org ?? `AS${who.asn}`}><AsnIcon asn={who.asn} size={14} /></span>
+            {/if}
+            {#if accountsOn(sk)}
+              <Peek kind="ip" value={who.ip}>{#snippet children(props)}{@render ipButton(props)}{/snippet}</Peek>
+            {:else}
+              {@render ipButton()}
+            {/if}
+          </span>
+          {#if who.browser}<span class="ev-sub text-xs text-muted-foreground {who.asn ? 'xl:ps-5' : ''} {who.country && flagUrl(who.country) ? 'max-xl:ps-5' : ''}">{who.browser}{who.os ? ` on ${who.os}` : ""}</span>{/if}
         </span>
       {:else}
         <span class="text-muted-foreground">{who.type === "siteverify" ? "Your server" : "No IP"}</span>
       {/if}
       {/if}
     </TableCell>
-    <TableCell class="whitespace-nowrap max-lg:hidden">
+    <TableCell class="whitespace-nowrap max-xl:hidden">
       {#if !child}
       {#if who.country}
         <span class="flex items-center gap-2.5">
@@ -1350,7 +1404,7 @@ const rowClick = (id) => (node) => {
             <TableHead class="w-px max-md:hidden" title="Risk score from 0 to 100">Risk</TableHead>
             <TableHead>Event</TableHead>
             <TableHead class="max-md:hidden">Visitor</TableHead>
-            <TableHead class="max-lg:hidden">Location</TableHead>
+            <TableHead class="max-xl:hidden">Location</TableHead>
             <TableHead class="w-px ps-0 pe-4 md:pe-5">
               <span class="ev-pick flex items-center justify-end">
                 <Checkbox

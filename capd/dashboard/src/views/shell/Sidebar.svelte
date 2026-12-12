@@ -18,7 +18,8 @@ import {
 } from "../../components/ui/index.js";
 import { compact } from "../../lib/format.js";
 import { watchKeyCounts } from "../../lib/live-keys.svelte.js";
-import { app, navigate, projectOf } from "../../lib/state.svelte.js";
+import { app, navigate, pageHref, projectOf } from "../../lib/state.svelte.js";
+import SetupEntry from "../../polish/first-run/SetupEntry.svelte";
 import SwitchTrigger from "../../polish/shell/SwitchTrigger.svelte";
 import { loadViews, openView, savedViews } from "../explore/views.svelte.js";
 import {
@@ -219,7 +220,7 @@ const go = (e, route) => {
     {#each items as item (item.id)}
       <SidebarMenuItem>
         <SidebarMenuButton
-          href="#/keys/{current.siteKey}/{path(item)}"
+          href={pageHref(`/keys/${current.siteKey}/${path(item)}`)}
           isActive={accountsOpen && active === item.id}
           class="{NAV} h-8 ps-9"
           onclick={(e) => {
@@ -239,7 +240,7 @@ const go = (e, route) => {
 {#snippet navItem(id, label, active, alert = false)}
   <SidebarMenuItem>
     <SidebarMenuButton
-      href="#/keys/{current.siteKey}/{id}"
+      href={pageHref(`/keys/${current.siteKey}/${id}`)}
       isActive={active}
       class={NAV}
       onclick={(e) => go(e, { view: "key", siteKey: current.siteKey, tab: id })}
@@ -344,7 +345,7 @@ const go = (e, route) => {
               {#each ACCOUNT_NAV as a (a.id)}
                 <SidebarMenuItem>
                   <SidebarMenuButton
-                    href="#/keys/{current.siteKey}/{a.id}"
+                    href={pageHref(`/keys/${current.siteKey}/${a.id}`)}
                     isActive={accountsOpen && onKey && a.tabs.includes(tab) && !viewing}
                     class="{NAV} h-8 ps-9"
                     onclick={(e) => go(e, { view: "key", siteKey: current.siteKey, tab: a.id })}
@@ -379,10 +380,11 @@ const go = (e, route) => {
 
   <SidebarGroup class="mt-auto p-0">
     <UpdateNotice />
+    <SetupEntry />
     <SidebarMenu class="relative gap-px">
       <SidebarMenuItem>
         <SidebarMenuButton
-          href="#/settings"
+          href={pageHref(`/settings`)}
           isActive={app.route.view === "settings"}
           class={NAV}
           onclick={(e) => go(e, { view: "settings" })}
@@ -394,7 +396,7 @@ const go = (e, route) => {
       </SidebarMenuItem>
       <SidebarMenuItem>
         <SidebarMenuButton
-          href="#/api"
+          href={pageHref(`/api`)}
           isActive={app.route.view === "api"}
           class={NAV}
           onclick={(e) => go(e, { view: "api" })}
