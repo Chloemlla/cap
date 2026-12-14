@@ -371,6 +371,19 @@ footer {
   color: inherit;
 }
 
+@media (max-width: 767px) {
+  :is(.VPNavBar .search, #homev2 .homev2-search) .DocSearch-Button {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  :is(.VPNavBar .search, #homev2 .homev2-search)
+    :is(.DocSearch-Button-Placeholder, .DocSearch-Button-Keys) {
+    display: none;
+  }
+}
+
 @media (hover: hover) {
   :is(.VPNavBar .search, #homev2 .homev2-search) .DocSearch-Button:hover {
     background: #ffffff0b;
@@ -578,7 +591,6 @@ footer {
 }
 
 .VPLocalNav,
-.VPSidebar,
 .VPDocAsideOutline {
   border-bottom: 1px solid var(--edge) !important;
 }
@@ -601,6 +613,7 @@ footer {
 
 .VPSidebarItem.level-0 {
   padding-bottom: 8px !important;
+  transition: padding-bottom 240ms var(--ease-out);
 }
 
 .VPSidebarItem.level-0.collapsed {
@@ -612,6 +625,35 @@ footer {
   font-size: 0.9375rem;
   font-weight: 400;
   color: var(--text);
+}
+
+.VPSidebarItem .text:has(> .sidebar-icon) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.VPSidebarItem .sidebar-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-faint);
+}
+
+.VPSidebarItem:is(.has-active, .is-active) > .item .sidebar-icon {
+  color: var(--text);
+}
+
+.VPSidebarItem > .items.is-closing {
+  display: block !important;
+}
+
+.VPSidebarItem > .items.is-animating {
+  overflow: clip;
+}
+
+.VPSidebarItem:has(> .item .sidebar-icon) > .items {
+  padding-left: 26px;
 }
 
 .VPSidebarItem.level-0 > .item .caret {
