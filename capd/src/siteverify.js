@@ -98,7 +98,18 @@ const verify = async ({ body, headers, set, params }) => {
     return deny(403, "Token expired");
   }
 
+  const expected = headerMode ? headers["x-cap-action"] : body.action;
+  if (
+    typeof expected === "string" &&
+    expected &&
+    expected !== (record?.ac ?? "")
+  ) {
+    track("fail", "action_mismatch", record).catch(() => {});
+    return deny(403, "Action mismatch");
+  }
+
   track("pass", "", record).catch(() => {});
+  const action = record?.ac ? { action: record.ac } : {};
   let account = null;
   let fallback = "allow";
   if (body?.account != null) {
@@ -148,9 +159,12 @@ const verify = async ({ body, headers, set, params }) => {
     }
   }
   if (!(record?.v || record?.f?.length || record?.a || record?.r))
-    return account ? { success: true, account } : { success: true };
+    return account
+      ? { success: true, ...action, account }
+      : { success: true, ...action };
   return {
     success: true,
+    ...action,
     ...(account && { account }),
     riskFlags: Array.isArray(record.f) ? record.f : [],
     ...(record.v && {
@@ -171,4 +185,6 @@ export const siteverifyServer = new Elysia({
   },
 })
   .post("/:siteKey?/siteverify", verify)
-  .get("/:siteKey?/siteverify", verify);
+  .get("/:siteKey?/siteverify", verify)
+  .all("/siteverify/*", (ctx) => verify({ ...ctx, body: null }))
+  .all("/:siteKey/siteverify/*", (ctx) => verify({ ...ctx, body: null }));

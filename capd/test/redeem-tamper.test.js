@@ -78,9 +78,10 @@ if (!redisAvailable) {
     return { status: res.status, body: await res.json().catch(() => null) };
   };
 
-  async function redeem(siteKey, extra = {}, fields = {}) {
+  async function redeem(siteKey, extra = {}, fields = {}, claims) {
     let meta;
     const ch = await generateChallenge(JWT_SECRET, {
+      ...(claims && { extra: claims }),
       format: 2,
       protocols: ["instrumentation"],
       scope: siteKey,
@@ -162,6 +163,104 @@ if (!redisAvailable) {
         "x-cap-token": r.body.token,
       });
       expect(again.status).toBe(403);
+    });
+
+    test("an ext_authz proxy that appends the request path still verifies", async () => {
+      const r = await redeem(SITE_A);
+      const send = (path, method, token, body) =>
+        app.handle(
+          new Request(`http://localhost${path}`, {
+            method,
+            headers: {
+              "x-cap-secret": SECRET_A,
+              "x-cap-token": token,
+              "content-type": "application/json",
+            },
+            body,
+          }),
+        );
+      const bad = await send(
+        `/${SITE_B}/siteverify/signup`,
+        "POST",
+        r.body.token,
+      );
+      expect(bad.status).toBe(403);
+      const ok = await send(
+        `/${SITE_A}/siteverify/signup/step`,
+        "PUT",
+        r.body.token,
+        JSON.stringify({ secret: "x", response: "y" }),
+      );
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).success).toBe(true);
+      const again = await send(`/siteverify/signup`, "DELETE", r.body.token);
+      expect(again.status).toBe(403);
+    });
+
+    test("the challenge route signs a valid action and drops anything else", async () => {
+      const claimsOf = async (q) => {
+        const r = await post(`/${SITE_A}/challenge${q}`, {});
+        return JSON.parse(
+          Buffer.from(r.body.token.split(".")[1], "base64url").toString(),
+        ).x;
+      };
+      expect((await claimsOf("?action=signup/step_2.v1"))?.a).toBe(
+        "signup/step_2.v1",
+      );
+      for (const bad of [
+        "",
+        "?action=",
+        "?action=a%20b",
+        `?action=${"x".repeat(65)}`,
+      ])
+        expect((await claimsOf(bad))?.a).toBeUndefined();
+    });
+
+    test("siteverify returns the action and rejects a mismatched one", async () => {
+      const verify = (token, more = {}, headers) =>
+        headers
+          ? app
+              .handle(
+                new Request(`http://localhost/${SITE_A}/siteverify`, {
+                  headers: {
+                    "x-cap-secret": SECRET_A,
+                    "x-cap-token": token,
+                    ...headers,
+                  },
+                }),
+              )
+              .then(async (res) => ({
+                status: res.status,
+                body: await res.json(),
+              }))
+          : post("/siteverify", { secret: SECRET_A, response: token, ...more });
+      const solve = async (a) =>
+        (await redeem(SITE_A, {}, {}, a ? { a } : undefined)).body.token;
+
+      const plain = await verify(await solve("login"));
+      expect(plain.body).toMatchObject({ success: true, action: "login" });
+      expect(
+        (await verify(await solve("login"), { action: "login" })).status,
+      ).toBe(200);
+      const wrong = await verify(await solve("newsletter"), {
+        action: "login",
+      });
+      expect(wrong.status).toBe(403);
+      expect(wrong.body.error).toBe("Action mismatch");
+      expect((await verify(await solve(), { action: "login" })).status).toBe(
+        403,
+      );
+      const noAction = await verify(await solve());
+      expect(noAction.body.success).toBe(true);
+      expect(noAction.body.action).toBeUndefined();
+      expect(
+        (await verify(await solve("login"), {}, { "x-cap-action": "login" }))
+          .status,
+      ).toBe(200);
+      expect(
+        (await verify(await solve("signup"), {}, { "x-cap-action": "login" }))
+          .status,
+      ).toBe(403);
     });
 
     test("json bodies keep their status codes", async () => {

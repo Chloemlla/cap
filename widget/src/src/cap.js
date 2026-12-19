@@ -591,6 +591,7 @@
     #field;
     #solving = false;
     #inflight = null;
+    #callAction = null;
     #eventHandlers;
     #internals;
 
@@ -733,7 +734,12 @@
       }
       const pending = (async () => {
         this.#challengeStatus = 0;
-        const raw = await capFetch(`${apiEndpoint}challenge${wasmCompiles ? "" : "?wasm=0"}`, {
+        const query = new URLSearchParams();
+        if (!wasmCompiles) query.set("wasm", "0");
+        const action = this.#callAction ?? this.getAttribute("data-cap-action");
+        if (action) query.set("action", action);
+        const qs = query.toString();
+        const raw = await capFetch(`${apiEndpoint}challenge${qs ? `?${qs}` : ""}`, {
           method: "POST",
           signal: signal ?? this.#abort?.signal,
         });
@@ -1278,7 +1284,16 @@
       this.#invalidTimer = setTimeout(() => this.#div?.classList.remove("invalid"), 4000);
     };
 
-    solve() {
+    solve(options) {
+      const fallback = this.getAttribute("data-cap-action") ?? "";
+      const want =
+        typeof options?.action === "string" ? options.action : fallback;
+      if (want !== (this.#callAction ?? fallback)) {
+        if (this.#inflight)
+          return this.#inflight.catch(() => {}).then(() => this.solve(options));
+        this.#callAction = want === fallback ? null : want;
+        if (this.token || this.#speculative) this.reset();
+      }
       if (this.token && this.#tokenExpires - Date.now() > 5000)
         return Promise.resolve({ success: true, token: this.token });
       if (this.token) this.reset();
@@ -2676,6 +2691,10 @@
 
       if (config.apiEndpoint) {
         widget.setAttribute("data-cap-api-endpoint", config.apiEndpoint);
+      }
+
+      if (config.action) {
+        widget.setAttribute("data-cap-action", config.action);
       }
 
       if (!el && !widget.hasAttribute("data-cap-disable-haptics")) {
