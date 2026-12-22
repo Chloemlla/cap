@@ -179,6 +179,31 @@ if (!redisAvailable) {
       expect(res.json.latest.version).toBe("99.0.0");
     });
 
+    test("a failed check is kept and logged once until one succeeds", async () => {
+      const url = process.env.CAP_UPDATE_CHECK_URL;
+      const warn = console.warn;
+      const warnings = [];
+      console.warn = (...a) => warnings.push(a.join(" "));
+      process.env.CAP_UPDATE_CHECK_URL = "http://127.0.0.1:1/v1/ping";
+      try {
+        await db.send("DEL", ["update-check:lock"]);
+        expect(await sendUpdateCheck({ force: true })).toBe(false);
+        expect(await sendUpdateCheck({ force: true })).toBe(false);
+        const n = await updateNotices();
+        expect(n.failure.reason.length).toBeGreaterThan(0);
+        expect(n.failure.at).toBeLessThanOrEqual(Date.now());
+        expect(warnings.filter((w) => w.includes("update check"))).toHaveLength(
+          1,
+        );
+      } finally {
+        console.warn = warn;
+        process.env.CAP_UPDATE_CHECK_URL = url;
+      }
+      expect(await sendUpdateCheck({ force: true })).toBe(true);
+      expect((await updateNotices()).failure).toBeNull();
+      pings.pop();
+    });
+
     test("the interval spaces out checks", async () => {
       const res = await call("PUT", "/server/settings/update-check", {
         body: { interval: "weekly" },
@@ -206,6 +231,19 @@ if (!redisAvailable) {
       expect(n.enabled).toBe(false);
       expect(n.latest).toBeNull();
       expect(n.advisories).toEqual([]);
+    });
+
+    test("turning it back on checks again right away", async () => {
+      const before = pings.length;
+      await call("PUT", "/server/settings/update-check", {
+        body: { enabled: true },
+        auth: admin,
+      });
+      for (let i = 0; i < 50 && pings.length === before; i++)
+        await Bun.sleep(20);
+      await Bun.sleep(50);
+      expect(pings).toHaveLength(before + 1);
+      expect((await updateNotices()).checkedAt).toBeGreaterThan(0);
     });
 
     test("CAP_UPDATE_CHECK=0 wins over the saved setting", async () => {

@@ -90,6 +90,7 @@ async function load() {
     id: saved.id,
     lastSent: saved.lastSent ?? 0,
     sentVersion: saved.sentVersion ?? null,
+    failure: saved.failure ?? null,
     interval: INTERVALS[saved.interval] ? saved.interval : "daily",
   };
 }
@@ -185,12 +186,13 @@ export async function setUpdateCheck({
 }) {
   await save({
     ...(enabled !== undefined && { enabled }),
+    ...(enabled === false && { lastSent: 0, failure: null }),
     ...(sidebar !== undefined && { sidebar }),
     ...(errorReports !== undefined && { errorReports }),
     ...(INTERVALS[interval] && { interval }),
   });
   forgetErrorSettings();
-  if (enabled === false) await db.send("DEL", [NOTICES]).catch(() => {});
+  if (enabled === false) await db.send("DEL", [NOTICES, LOCK]).catch(() => {});
   if (enabled === false || errorReports === false)
     await db.send("DEL", ["errors:pending", "errors:count"]).catch(() => {});
 }
@@ -231,7 +233,7 @@ const cleanNotices = (body) => {
 };
 
 export async function updateNotices() {
-  const { enabled, sidebar, interval, lastSent } = await load();
+  const { enabled, sidebar, interval, lastSent, failure } = await load();
   const off = envDisabled() || !enabled;
   let saved = null;
   if (!off) {
@@ -247,6 +249,7 @@ export async function updateNotices() {
     nextCheck: !off && lastSent ? lastSent + INTERVALS[interval] * DAY : null,
     version: pkg.version,
     checkedAt: saved?.checkedAt ?? null,
+    failure: off ? null : failure,
     latest:
       saved?.latest && newer(saved.latest.version, pkg.version)
         ? saved.latest
@@ -257,7 +260,7 @@ export async function updateNotices() {
 
 export async function sendUpdateCheck({ force = false } = {}) {
   if (envDisabled()) return false;
-  const { enabled, lastSent, sentVersion, interval } = await load();
+  const { enabled, lastSent, sentVersion, interval, failure } = await load();
   const due =
     force ||
     sentVersion !== pkg.version ||
@@ -307,9 +310,23 @@ export async function sendUpdateCheck({ force = false } = {}) {
       latest: fresh.length ? notices.latest : latest,
       advisories: fresh,
     }).catch(() => {});
-    await save({ lastSent: Date.now(), sentVersion: pkg.version });
+    await save({
+      lastSent: Date.now(),
+      sentVersion: pkg.version,
+      failure: null,
+    });
     return true;
-  } catch {
+  } catch (e) {
+    const cause = e?.cause?.message ?? e?.cause?.code;
+    const reason = clip(
+      `${e?.message || String(e)}${cause ? ` (${cause})` : ""}`,
+      300,
+    );
+    if (reason !== failure?.reason)
+      console.warn(
+        `🧢 The update check to trycap.dev failed and will retry within the hour: ${reason}`,
+      );
+    await save({ failure: { at: Date.now(), reason } }).catch(() => {});
     await db.send("DEL", [LOCK]).catch(() => {});
     return false;
   }
