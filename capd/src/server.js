@@ -12,6 +12,7 @@ import { runtime, runtimeVersion } from "#platform";
 import {
   ACCOUNT_BOUNDS,
   ALIAS_WINDOWS,
+  accountConfig,
   EMAIL_ACTIONS,
   EMAIL_CLASSES,
   SENSITIVE_EVENTS,
@@ -27,12 +28,7 @@ import {
   projectExists,
   setProjectAccount,
 } from "./account/projects.js";
-import {
-  keysOf,
-  projectConfig,
-  projectSettings,
-  scopeOf,
-} from "./account/scope.js";
+import { keysOf, projectConfig, scopeOf, storeOf } from "./account/scope.js";
 import {
   assetStatus,
   latestVersions,
@@ -48,23 +44,30 @@ import {
   solvesByKey,
 } from "./events/analytics.js";
 import { getStore } from "./events/index.js";
+import { siteActivity } from "./events/site-activity.js";
+import { isFlag } from "./flags.js";
 import { gateCountDays, gateCountsKey } from "./gate-events.js";
 import { scopeGuard } from "./guards.js";
 import { readJson } from "./oauth-tokens.js";
+import { startListMigration } from "./policy/list-migration.js";
 import {
   addItems,
-  deleteList,
   ensureKeyBlocklist,
   getList,
-  keyAllowListId,
   keyBlocklistId,
-  keyChallengeListId,
   legacyEntry,
+  refreshDisposableList,
   removeItems,
 } from "./policy/lists.js";
 import { deleteRevisions } from "./policy/revisions.js";
 import { ensureBlocklistRule, invalidateRules } from "./policy/rules.js";
-import { cleanAgentActions, cleanSignalActions } from "./policy/signals.js";
+import {
+  cleanAgentActions,
+  cleanBypass,
+  cleanIgnore,
+  cleanSignalActions,
+  DETECTION_ACTIONS,
+} from "./policy/signals.js";
 import {
   DEFAULT_PROXY_HEADER,
   headerMatches,
@@ -89,13 +92,14 @@ import {
   setRatelimit,
   sniffImageType,
 } from "./settings-cache.js";
-import { settingsSchemas } from "./settings-schemas.js";
+import { headerName, settingsSchemas } from "./settings-schemas.js";
 import {
   createShare,
   deleteSharesForKey,
   listShares,
   revokeShare,
 } from "./share.js";
+import { strictActive } from "./strict.js";
 import {
   sendUpdateCheck,
   setUpdateCheck,
@@ -110,6 +114,7 @@ const keyDefaults = {
   instrumentation: true,
   obfuscationLevel: 5,
   blockAutomatedBrowsers: false,
+  obviousBots: null,
   detectAutomatedInteractions: false,
   blockAutomatedInteractions: false,
   behavior: "off",
@@ -118,12 +123,19 @@ const keyDefaults = {
   protocol: "hashwx",
   hashwxDifficulty: 1_000_000,
   sha256Fallback: false,
+  bypass: [],
+  harder: [],
+  ignore: [],
   signalActions: {},
   agentActions: {},
   behaviorThreshold: null,
   behaviorStrict: false,
   requireInteraction: false,
 };
+
+const obviousBotsSchema = t.Optional(
+  t.Union([...DETECTION_ACTIONS.map((a) => t.Literal(a)), t.Null()]),
+);
 
 export async function deleteKey(sk, { keepProject = false } = {}) {
   const left = await leaveOnDelete(sk, { keepProject });
@@ -150,9 +162,6 @@ export async function deleteKey(sk, { keepProject = false } = {}) {
     deleteRevisions(sk),
     db.del(`audit:key:${sk}`),
     db.del(`webhooks:${sk}`),
-    deleteList(keyBlocklistId(sk)),
-    deleteList(keyChallengeListId(sk)),
-    deleteList(keyAllowListId(sk)),
     db.srem("keys", sk),
     deleteSharesForKey(sk),
     getStore()?.deleteSite(sk),
@@ -231,7 +240,7 @@ export const server = new Elysia({
       const siteKeys = (await db.smembers("keys")).filter(
         (sk) => !scope?.siteKeys || scope.siteKeys.includes(sk),
       );
-      const keys = await Promise.all(
+      const describe = Promise.all(
         siteKeys.map(async (sk) => {
           const fields = await db.hmget(`key:${sk}`, [
             "name",
@@ -243,20 +252,24 @@ export const server = new Elysia({
           return {
             siteKey: sk,
             name: fields[0],
-            config: fields[1],
             created: Number(fields[2]),
             secretOutdated: !!fields[3] && !isCurrentHash(fields[3]),
             gateSeen: Number(fields[4]) || 0,
-            accounts: (await projectSettings(await scopeOf(sk))).enabled,
+            accounts: accountConfig(
+              await projectConfig(sk, JSON.parse(fields[1] || "{}")),
+            ).enabled,
           };
         }),
       );
+      const [keys, counts, grouped] = await Promise.all([
+        describe,
+        solvesByKey(siteKeys),
+        listProjects(scope?.siteKeys),
+      ]);
       keys.sort((a, b) => b.created - a.created);
-
-      const counts = await solvesByKey(keys.map((k) => k.siteKey));
-      const projects = new Map();
-      for (const p of await listProjects(scope?.siteKeys))
-        for (const k of p.keys) projects.set(k.siteKey, p);
+      const projects = new Map(
+        grouped.flatMap((p) => p.keys.map((k) => [k.siteKey, p])),
+      );
       return keys.map((key) => {
         const { current = 0, previous = 0 } = counts[key.siteKey] ?? {};
         const change =
@@ -274,6 +287,7 @@ export const server = new Elysia({
           project: projects.get(key.siteKey),
           accounts: key.accounts,
           solvesLast24h: current,
+          solvesPrevious24h: previous,
           difference: {
             value: change.toFixed(2),
             direction:
@@ -285,6 +299,23 @@ export const server = new Elysia({
     {
       detail: {
         tags: ["Keys"],
+      },
+    },
+  )
+  .get(
+    "/keys/activity",
+    async ({ scope }) =>
+      siteActivity(
+        (await db.smembers("keys")).filter(
+          (sk) => !scope?.siteKeys || scope.siteKeys.includes(sk),
+        ),
+      ),
+    {
+      detail: {
+        tags: ["Keys"],
+        summary: "Recent activity of every key",
+        description:
+          "For each key, its solves in the last 24 hours. status is quiet when solves stopped at a time the key normally has some, and down when they are at most half of its usual day and below each of the last 14 days.",
       },
     },
   )
@@ -312,6 +343,7 @@ export const server = new Elysia({
         ...keyDefaults,
         instrumentation: body?.instrumentation ?? true,
         blockAutomatedBrowsers: body?.blockAutomatedBrowsers ?? false,
+        obviousBots: body?.obviousBots ?? null,
         detectAutomatedInteractions: body?.detectAutomatedInteractions ?? false,
         blockAutomatedInteractions: body?.blockAutomatedInteractions ?? false,
         behavior: body?.behavior ?? keyDefaults.behavior,
@@ -351,6 +383,7 @@ export const server = new Elysia({
         : project;
       if (project && !emptyProject)
         await moveKey(project, siteKey, { fresh: true });
+      await startListMigration();
 
       return {
         siteKey,
@@ -364,6 +397,7 @@ export const server = new Elysia({
         project: t.Optional(t.String({ maxLength: 64 })),
         instrumentation: t.Optional(t.Boolean()),
         blockAutomatedBrowsers: t.Optional(t.Boolean()),
+        obviousBots: obviousBotsSchema,
         detectAutomatedInteractions: t.Optional(t.Boolean()),
         blockAutomatedInteractions: t.Optional(t.Boolean()),
         behavior: t.Optional(
@@ -382,7 +416,7 @@ export const server = new Elysia({
           t.Union([t.Literal("sha256-pow"), t.Literal("hashwx")]),
         ),
         hashwxDifficulty: t.Optional(
-          t.Number({ minimum: 50000, maximum: 5000000 }),
+          t.Number({ minimum: 50000, maximum: 22500000 }),
         ),
         sha256Fallback: t.Optional(t.Boolean()),
       }),
@@ -400,6 +434,7 @@ export const server = new Elysia({
         "config",
         "created",
         "secretHash",
+        "strictUntil",
       ]);
 
       if (!keyFields[0]) {
@@ -407,33 +442,33 @@ export const server = new Elysia({
         return { success: false, error: "Key not found" };
       }
 
-      const key = {
-        siteKey: sk,
-        name: keyFields[0],
-        config: keyFields[1],
-        created: Number(keyFields[2]),
-      };
-
-      const chartDuration = query.chartDuration || "today";
       const pid = await scopeOf(sk);
       const allowed = scope?.siteKeys;
       const partial =
         allowed && (await keysOf(pid)).some((k) => !allowed.includes(k));
-      const project = await describeProject(pid, partial && allowed);
-      const config = await projectConfig(sk, JSON.parse(key.config));
+      const [project, config, stats] = await Promise.all([
+        describeProject(pid, partial && allowed),
+        projectConfig(sk, JSON.parse(keyFields[1])),
+        query.stats === false
+          ? null
+          : legacyKeyStats(sk, query.chartDuration || "today"),
+      ]);
       if (partial) delete config.account;
 
       return {
         key: {
-          siteKey: key.siteKey,
-          name: key.name,
-          created: key.created,
+          siteKey: sk,
+          name: keyFields[0],
+          created: Number(keyFields[2]),
           config,
           project,
           ...(keyFields[3] &&
             !isCurrentHash(keyFields[3]) && { secretOutdated: true }),
+          ...(strictActive(keyFields[4]) && {
+            strictUntil: Number(keyFields[4]),
+          }),
         },
-        ...(await legacyKeyStats(sk, chartDuration)),
+        ...stats,
       };
     },
     {
@@ -451,6 +486,11 @@ export const server = new Elysia({
             t.Literal("alltime"),
           ]),
         ),
+        stats: t.Optional(
+          t.BooleanString({
+            description: "false leaves out stats, prevStats and chartData",
+          }),
+        ),
       }),
       detail: {
         tags: ["Keys"],
@@ -458,9 +498,56 @@ export const server = new Elysia({
     },
   )
   .put(
+    "/keys/:siteKey/strict",
+    async ({ params, body, set }) => {
+      if (!(await db.exists(`key:${params.siteKey}`))) {
+        set.status = 404;
+        return { success: false, error: "Key not found" };
+      }
+      const strictUntil = Date.now() + body.hours * 3_600_000;
+      await db.hmset(`key:${params.siteKey}`, [
+        "strictUntil",
+        String(strictUntil),
+      ]);
+      invalidateKeyCache(params.siteKey);
+      return { success: true, strictUntil };
+    },
+    {
+      body: t.Object({ hours: t.Integer({ minimum: 1, maximum: 72 }) }),
+      detail: {
+        tags: ["Keys"],
+        summary: "Use Strict for a while",
+        description:
+          "Runs a key with the Strict default for 1 to 72 hours, without changing its saved settings. They apply again when the time is up.",
+      },
+    },
+  )
+  .delete(
+    "/keys/:siteKey/strict",
+    async ({ params, set }) => {
+      if (!(await db.exists(`key:${params.siteKey}`))) {
+        set.status = 404;
+        return { success: false, error: "Key not found" };
+      }
+      await db.hdel(`key:${params.siteKey}`, "strictUntil");
+      invalidateKeyCache(params.siteKey);
+      return { success: true };
+    },
+    {
+      detail: {
+        tags: ["Keys"],
+        summary: "End temporary Strict",
+        description: "Goes back to the key's saved settings right away.",
+      },
+    },
+  )
+  .put(
     "/keys/:siteKey/config",
     async ({ params, body, set, scope }) => {
-      const configStr = await db.hget(`key:${params.siteKey}`, "config");
+      const [configStr, currentName] = await db.hmget(`key:${params.siteKey}`, [
+        "config",
+        "name",
+      ]);
 
       if (!configStr) {
         set.status = 404;
@@ -469,7 +556,7 @@ export const server = new Elysia({
 
       const existingConfig = JSON.parse(configStr);
       const pid = await scopeOf(params.siteKey);
-      const shared = pid !== params.siteKey;
+      const shared = (await storeOf(pid)) !== params.siteKey;
       if (
         (shared || body.account !== undefined) &&
         scope?.siteKeys &&
@@ -489,6 +576,7 @@ export const server = new Elysia({
         instrumentation,
         obfuscationLevel,
         blockAutomatedBrowsers,
+        obviousBots,
         detectAutomatedInteractions,
         blockAutomatedInteractions,
         behavior,
@@ -502,6 +590,9 @@ export const server = new Elysia({
         protocol,
         hashwxDifficulty,
         sha256Fallback,
+        bypass,
+        harder,
+        ignore,
         signalActions,
         agentActions,
         behaviorThreshold,
@@ -525,6 +616,10 @@ export const server = new Elysia({
           blockAutomatedBrowsers ??
           existingConfig.blockAutomatedBrowsers ??
           false,
+        obviousBots:
+          obviousBots !== undefined
+            ? obviousBots
+            : (existingConfig.obviousBots ?? null),
         detectAutomatedInteractions:
           detectAutomatedInteractions ??
           existingConfig.detectAutomatedInteractions ??
@@ -564,6 +659,18 @@ export const server = new Elysia({
           keyDefaults.hashwxDifficulty,
         sha256Fallback:
           sha256Fallback ?? existingConfig.sha256Fallback ?? false,
+        bypass:
+          bypass !== undefined
+            ? cleanBypass(bypass)
+            : (existingConfig.bypass ?? []),
+        harder:
+          harder !== undefined
+            ? cleanBypass(harder)
+            : (existingConfig.harder ?? []),
+        ignore:
+          ignore !== undefined
+            ? cleanIgnore(ignore)
+            : (existingConfig.ignore ?? []),
         signalActions:
           signalActions !== undefined
             ? cleanSignalActions(signalActions)
@@ -588,8 +695,6 @@ export const server = new Elysia({
       };
 
       if (shared && account) await setProjectAccount(pid, account);
-      const currentName = await db.hget(`key:${params.siteKey}`, "name");
-
       await db.hmset(`key:${params.siteKey}`, [
         "name",
         config.name || currentName,
@@ -605,11 +710,12 @@ export const server = new Elysia({
     {
       body: t.Object({
         name: t.Optional(t.String({ maxLength: 600 })),
-        difficulty: t.Optional(t.Number({ minimum: 1, maximum: 8 })),
-        challengeCount: t.Optional(t.Number({ minimum: 1, maximum: 500 })),
+        difficulty: t.Optional(t.Integer({ minimum: 1, maximum: 8 })),
+        challengeCount: t.Optional(t.Integer({ minimum: 1, maximum: 500 })),
         instrumentation: t.Optional(t.Boolean()),
         obfuscationLevel: t.Optional(t.Number({ minimum: 1, maximum: 10 })),
         blockAutomatedBrowsers: t.Optional(t.Boolean()),
+        obviousBots: obviousBotsSchema,
         detectAutomatedInteractions: t.Optional(t.Boolean()),
         blockAutomatedInteractions: t.Optional(t.Boolean()),
         behavior: t.Optional(
@@ -631,14 +737,17 @@ export const server = new Elysia({
         ),
         corsOrigins: t.Optional(t.Union([t.Array(t.String()), t.Null()])),
         blockNonBrowserUA: t.Optional(t.Union([t.Boolean(), t.Null()])),
-        requiredHeaders: t.Optional(t.Union([t.Array(t.String()), t.Null()])),
+        requiredHeaders: t.Optional(t.Union([t.Array(headerName), t.Null()])),
         protocol: t.Optional(
           t.Union([t.Literal("sha256-pow"), t.Literal("hashwx")]),
         ),
         hashwxDifficulty: t.Optional(
-          t.Number({ minimum: 50000, maximum: 5000000 }),
+          t.Number({ minimum: 50000, maximum: 22500000 }),
         ),
         sha256Fallback: t.Optional(t.Boolean()),
+        bypass: t.Optional(t.Array(t.String(), { maxItems: 8 })),
+        harder: t.Optional(t.Array(t.String(), { maxItems: 8 })),
+        ignore: t.Optional(t.Array(t.String(), { maxItems: 8 })),
         signalActions: t.Optional(t.Record(t.String(), t.String())),
         agentActions: t.Optional(t.Record(t.String(), t.String())),
         behaviorThreshold: t.Optional(
@@ -787,12 +896,15 @@ export const server = new Elysia({
   )
   .get(
     "/keys/:siteKey/shares",
-    async ({ params, set }) => {
+    async ({ params, set, scope }) => {
       if (!(await db.exists(`key:${params.siteKey}`))) {
         set.status = 404;
         return { success: false, error: "Key not found" };
       }
-      return listShares(params.siteKey);
+      const shares = await listShares(params.siteKey);
+      return scope?.readonly
+        ? shares.map((share) => ({ ...share, token: null }))
+        : shares;
     },
     {
       params: t.Object({ siteKey: t.String() }),
@@ -813,6 +925,7 @@ export const server = new Elysia({
       body: t.Object({
         name: t.Optional(t.String({ maxLength: 64 })),
         expiresIn: t.Optional(t.Number({ minimum: 0, maximum: 315_360_000 })),
+        indexed: t.Optional(t.Boolean()),
       }),
       detail: { tags: ["Keys"] },
     },
@@ -886,7 +999,12 @@ export const server = new Elysia({
         type: t.Optional(t.String()),
         duration: t.Optional(t.Number()),
       }),
-      detail: { tags: ["Keys"] },
+      detail: {
+        tags: ["Keys"],
+        summary: "Block an IP, range, ASN or country",
+        description:
+          "Adds an entry to the block list of the key's project, so it applies to every key in the project. duration is in seconds, and 0 or nothing blocks for good.",
+      },
     },
   )
   .post(
@@ -930,7 +1048,12 @@ export const server = new Elysia({
         value: t.Optional(t.String()),
         type: t.Optional(t.String()),
       }),
-      detail: { tags: ["Keys"] },
+      detail: {
+        tags: ["Keys"],
+        summary: "Unblock an IP, range, ASN or country",
+        description:
+          "Removes an entry from the block list of the key's project, for every key in the project.",
+      },
     },
   )
   .get(
@@ -1011,8 +1134,9 @@ export const server = new Elysia({
     "/settings/apikeys",
     async () => {
       const ids = await db.smembers("apikeys");
+      const used = ids.length ? await db.hmget("apikeys:used", ids) : [];
       const apikeys = await Promise.all(
-        ids.map(async (id) => {
+        ids.map(async (id, i) => {
           const fields = await db.hmget(`apikey:${id}`, [
             "name",
             "created",
@@ -1027,6 +1151,7 @@ export const server = new Elysia({
             id,
             name: fields[0],
             created: Number(fields[1]),
+            lastUsed: used[i] == null ? undefined : Number(used[i]) || null,
             siteKeys: fields[2] ? JSON.parse(fields[2]) : null,
             readonly: fields[3] === "true",
             outdated: !!fields[4] && !isCurrentHash(fields[4]),
@@ -1050,6 +1175,9 @@ export const server = new Elysia({
           siteKeys: key.siteKeys,
           projects: key.projects,
           readonly: key.readonly,
+          ...(key.lastUsed !== undefined && {
+            lastUsed: key.lastUsed && new Date(key.lastUsed).toISOString(),
+          }),
           ...(key.app && { app: key.app }),
           ...(key.outdated && { outdated: true }),
         }));
@@ -1073,7 +1201,7 @@ export const server = new Elysia({
       }
       const projects = [...new Set(body.projects || [])];
       for (const pid of projects) {
-        if (!(await db.exists(`key:${pid}`)) || (await scopeOf(pid)) !== pid) {
+        if (!(await projectExists(pid))) {
           set.status = 400;
           return { success: false, error: `Unknown project: ${pid}` };
         }
@@ -1109,6 +1237,7 @@ export const server = new Elysia({
             ]
           : []),
       ]);
+      await db.hset("apikeys:used", id, "0");
       await db.sadd("apikeys", id);
 
       return {
@@ -1139,6 +1268,7 @@ export const server = new Elysia({
 
       await db.del(`apikey:${params.id}`);
       await db.srem("apikeys", params.id);
+      await db.hdel("apikeys:used", params.id);
 
       return { success: true };
     },
@@ -1168,9 +1298,9 @@ export const server = new Elysia({
     "/settings/headers",
     async ({ body }) => {
       const newSettings = {
-        ipHeader: body.ipHeader || "",
-        countryHeader: body.countryHeader || "",
-        asnHeader: body.asnHeader || "",
+        ipHeader: body.ipHeader?.trim() || "",
+        countryHeader: body.countryHeader?.trim() || "",
+        asnHeader: body.asnHeader?.trim() || "",
       };
       await db.set("settings:headers", JSON.stringify(newSettings));
       setHeaders(newSettings);
@@ -1186,17 +1316,37 @@ export const server = new Elysia({
   })
   .put(
     "/settings/server",
-    async ({ body }) => ({
-      success: true,
-      settings: await saveServerSettings({
+    async ({ body, set }) => {
+      const before = getServerSettings();
+      const settings = await saveServerSettings({
         ...body,
         ...(body.webBotAuthHosts && {
           webBotAuthHosts: [
             ...new Set(body.webBotAuthHosts.map((h) => h.trim().toLowerCase())),
           ].filter(Boolean),
         }),
-      }),
-    }),
+      });
+      const moved = settings.disposableUrl !== before.disposableUrl;
+      if (moved && settings.disposableUrl) {
+        const res = await refreshDisposableList().catch((e) => ({
+          success: false,
+          error: e.message,
+        }));
+        if (!res.success) {
+          await saveServerSettings(before);
+          set.status = 400;
+          return {
+            success: false,
+            error: `Couldn't download the temporary email list: ${res.error}`,
+          };
+        }
+      } else if (
+        settings.disposableUpdates &&
+        (moved || !before.disposableUpdates)
+      )
+        refreshDisposableList().catch(() => {});
+      return { success: true, settings };
+    },
     { body: settingsSchemas.server, detail: { tags: ["Settings"] } },
   )
   .get(
@@ -1484,13 +1634,25 @@ export const server = new Elysia({
   .get("/settings/updates", () => updateNotices(), {
     detail: { tags: ["Settings"] },
   })
-  .get("/settings/update-check", () => updateCheckStatus(), {
-    detail: { tags: ["Settings"] },
-  })
+  .get(
+    "/settings/update-check",
+    ({ query }) => updateCheckStatus({ impact: query.impact === "1" }),
+    {
+      query: t.Object({
+        impact: t.Optional(
+          t.String({
+            description:
+              "1 adds the sites, signed-in users, logins and solves of the last 30 days.",
+          }),
+        ),
+      }),
+      detail: { tags: ["Settings"] },
+    },
+  )
   .put(
     "/settings/update-check",
-    async ({ body }) => {
-      await setUpdateCheck(body);
+    async ({ body, actor }) => {
+      await setUpdateCheck(body, actor && (await resolveActor(actor)));
       if (body.enabled) sendUpdateCheck().catch(() => {});
       return { success: true, ...(await updateCheckStatus()) };
     },
@@ -1511,6 +1673,11 @@ export const server = new Elysia({
         set.status = 400;
         return { success: false, error: "Pick a color like #1d3b5a." };
       }
+      const flag = body.flag ?? current.flag;
+      if (body.mode === "flag" && !isFlag(flag)) {
+        set.status = 400;
+        return { success: false, error: "Pick one of the pride flags." };
+      }
       if (body.mode === "image" && !current.image) {
         set.status = 400;
         return { success: false, error: "Upload an image first." };
@@ -1519,6 +1686,7 @@ export const server = new Elysia({
         ...current,
         mode: body.mode,
         color: /^#[0-9a-f]{6}$/.test(color ?? "") ? color : current.color,
+        flag: isFlag(flag) ? flag : current.flag,
         image:
           current.image && body.focus
             ? { ...current.image, focus: body.focus }
@@ -1532,8 +1700,16 @@ export const server = new Elysia({
           t.Literal("default"),
           t.Literal("color"),
           t.Literal("image"),
+          t.Literal("flag"),
         ]),
         color: t.Optional(t.String({ maxLength: 7 })),
+        flag: t.Optional(
+          t.String({
+            maxLength: 40,
+            description:
+              "Which pride flag to show, such as rainbow, progress, transgender or bisexual.",
+          }),
+        ),
         focus: t.Optional(
           t.Tuple([
             t.Integer({ minimum: 0, maximum: 100 }),
@@ -1623,7 +1799,7 @@ export const server = new Elysia({
   )
   .post(
     "/logout",
-    async ({ body, headers, set }) => {
+    async ({ body, headers, set, cookie }) => {
       const { authorization } = headers;
       if (!authorization?.startsWith("Bearer ")) {
         set.status = 400;
@@ -1660,6 +1836,7 @@ export const server = new Elysia({
 
         session = match;
       }
+      if (session === hash) cookie.cap_session.remove();
 
       await db.del(`session:${session}`);
       await db.srem("sessions", session);

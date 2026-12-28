@@ -510,6 +510,67 @@ describe("detectAutomation humans", () => {
     }
   });
 
+  const ulaaHuman = (page = {}, worker = {}) => {
+    const S = chromeHuman();
+    const brands = "Chromium/151,Not?A_Brand/8";
+    S.uaData = { mobile: false, brands: brands.split(",") };
+    S.mainNav = nav({ brands, hc: 3, ulaa: true, gl: "DSFDIH65te", ...page });
+    S.workerNav = nav({ brands, hc: 8, gl: "eQXKtaNmp\0", ...worker });
+    S.host = { nav: nav({ brands, hc: 5 }) };
+    S.glsh = { r: "dfrUXkWS0N", t: "metal" };
+    return S;
+  };
+
+  test("Ulaa's scrambled core counts and GPU names pass", () => {
+    const res = detectAutomation(ulaaHuman());
+    expect(res.pass).toBe(true);
+    for (const id of ["worker_mismatch", "frame_mismatch", "shader_mismatch"])
+      expect([...res.blockedBy, ...res.riskFlags]).not.toContain(id);
+  });
+
+  test("Ulaa on a software renderer is flagged but not blocked", () => {
+    const S = ulaaHuman();
+    S.gp = [-957424081, 1];
+    const res = detectAutomation(S);
+    expect(res.pass).toBe(true);
+    expect(res.checks.find((c) => c.id === "software_renderer").passed).toBe(
+      false,
+    );
+  });
+
+  test("scrambled values without the rest of Ulaa still block", () => {
+    for (const [page, worker] of [
+      [{ ulaa: false }],
+      [{ ulaa: undefined }],
+      [
+        { brands: "Google Chrome/151,Chromium/151,Not.A/Brand/99" },
+        { brands: null },
+      ],
+      [{ brands: "Chromium/151" }, { brands: null }],
+      [{ gl: "ANGLE (Intel, Intel(R) UHD Graphics 620)" }],
+      [{}, { gl: "ANGLE (Google, SwiftShader driver)" }],
+      [{}, { gl: "tooLongForUlaa" }],
+    ])
+      expect(detectAutomation(ulaaHuman(page, worker)).blockedBy).toContain(
+        "worker_mismatch",
+      );
+  });
+
+  test("Ulaa can't hide other worker differences or automation", () => {
+    for (const worker of [
+      { platform: "Linux x86_64" },
+      { ua: "Mozilla/5.0" },
+      { tz: "UTC" },
+      { languages: "ta-IN" },
+    ])
+      expect(detectAutomation(ulaaHuman({}, worker)).blockedBy).toContain(
+        "worker_mismatch",
+      );
+    const S = ulaaHuman();
+    S.webdriver = true;
+    expect(detectAutomation(S).pass).toBe(false);
+  });
+
   test("DuckDuckGo's fixed page core count passes", () => {
     const S = safariHuman();
     S.mainNav = nav({ ua: S.ua, brands: null, hc: 4, ddg: true });
@@ -910,6 +971,48 @@ describe("verifyInstrumentationResult with probe", () => {
     expect(v.valid).toBe(false);
     expect(v.reason).toBe("instr_automated_browser");
     expect(v.blockedBy).toEqual(["webdriver_true"]);
+  });
+
+  test("a quick block still reports what the probe saw", async () => {
+    const r = await generateInstrumentation({ blockAutomatedBrowsers: true });
+    const S = chromeHuman();
+    S.webdriver = true;
+    const v = verifyInstrumentationResult(
+      r,
+      boundPayload(r, { p: S, ag: ["a_webdriver_true"] }),
+    );
+    expect(v.valid).toBe(false);
+    expect(v.reason).toBe("instr_automated_browser");
+    expect(v.blockedBy).toEqual(["webdriver_true"]);
+    expect(v.riskFlags.filter((id) => id === "webdriver_true")).toHaveLength(1);
+    expect(v.traits).toBeDefined();
+  });
+
+  test("a quick block names its check when the probe looks clean or is missing", async () => {
+    const r = await generateInstrumentation({ blockAutomatedBrowsers: true });
+    for (const p of [chromeHuman(), null]) {
+      const v = verifyInstrumentationResult(
+        r,
+        boundPayload(r, { p, ag: ["a_automation_globals"] }),
+      );
+      expect(v.valid).toBe(false);
+      expect(v.reason).toBe("instr_automated_browser");
+      expect(v.blockedBy).toEqual(["automation_globals"]);
+    }
+  });
+
+  test("gecko claiming to be chrome is flagged, not called automation", async () => {
+    const r = await generateInstrumentation({ blockAutomatedBrowsers: true });
+    const S = firefoxHuman();
+    S.ua =
+      "Mozilla/5.0 (Linux; Android 17; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36";
+    const v = verifyInstrumentationResult(r, boundPayload(r, { p: S }));
+    expect(v.valid).toBe(true);
+    expect(v.riskFlags).toContain("engine_mismatch");
+    S.juggler = true;
+    const bot = verifyInstrumentationResult(r, boundPayload(r, { p: S }));
+    expect(bot.valid).toBe(false);
+    expect(bot.blockedBy).toEqual(["juggler_package"]);
   });
 
   test("blocking mode requires the probe", async () => {
@@ -1803,6 +1906,31 @@ describe("plugin, RequestInit and header consistency", () => {
     "accept-language": "en-US,en;q=0.9",
   };
 
+  test("Brave on iPhone passes with its added plugins and core count", () => {
+    const S = {
+      ...firefoxHuman(),
+      ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1 Brave",
+      productSub: "20030107",
+      evalLen: 37,
+      maxTouchPoints: 5,
+      sd: ["navigatorBrave"],
+    };
+    S.mainNav = { ...S.mainNav, brave: true, platform: "iPhone" };
+    S.sg.pluginIntegrity = ok(["wrap"]);
+    const found = fails(S);
+    expect(found).not.toContain("plugin_list_forged");
+    expect(found).not.toContain("stealth_descriptors");
+
+    const v8 = structuredClone(S);
+    v8.evalLen = 33;
+    expect(detectAutomation(v8).blockedBy).toContain("plugin_list_forged");
+    expect(fails(v8)).toContain("stealth_descriptors");
+
+    const other = structuredClone(S);
+    other.sg.pluginIntegrity = ok(["wrap", "proto"]);
+    expect(detectAutomation(other).blockedBy).toContain("plugin_list_forged");
+  });
+
   test("forged plugin list blocks", () => {
     const S = chromeHuman();
     S.sg.pluginIntegrity = ok(["wrap"]);
@@ -1834,6 +1962,20 @@ describe("plugin, RequestInit and header consistency", () => {
     const S = firefoxHuman();
     S.sg.requestInitReads = ok(CHROME_READS);
     expect(detectAutomation(S).blockedBy).toContain("request_init_engine");
+  });
+
+  test("Safari with local network access turned on passes", () => {
+    const S = firefoxHuman();
+    S.ua =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.3 Mobile/15E148 Safari/604.1";
+    S.sg.requestInitReads = ok([
+      ...GECKO_READS,
+      "targetAddressSpace",
+      "window",
+    ]);
+    const found = fails(S);
+    expect(found).not.toContain("request_init_engine");
+    expect(found).not.toContain("request_init_order");
   });
 
   test("Chrome user agent without duplex flags", () => {

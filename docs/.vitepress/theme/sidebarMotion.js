@@ -33,18 +33,18 @@ export function watchSidebarMotion() {
         items.animate(
           [
             { height: `${height}px`, opacity: 1 },
-            { height: "0px", opacity: 0 },
+            { height: "0px", paddingTop: "0px", paddingBottom: "0px", opacity: 0 },
           ],
-          { duration: 200, easing },
+          { duration: 150, easing },
         ).onfinish = done;
       } else {
         items.classList.remove("is-closing");
         items.animate(
           [
-            { height: "0px", opacity: 0 },
+            { height: "0px", paddingTop: "0px", paddingBottom: "0px", opacity: 0 },
             { height: `${items.scrollHeight}px`, opacity: 1 },
           ],
-          { duration: 280, easing },
+          { duration: 200, easing },
         ).onfinish = done;
       }
     }

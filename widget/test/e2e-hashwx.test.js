@@ -14,14 +14,10 @@ if (!SHOULD_RUN_E2E) {
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const { widgetMin } = await import("./test-server.js");
-  const { generateChallenge, validateChallenge } = await import(
-    "../../core/src/index.js"
-  );
+  const { generateChallenge, validateChallenge } = await import("../../core/src/index.js");
 
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  const hashwxWasm = fs.readFileSync(
-    path.join(dir, "..", "..", "core", "vendor", "hashwx.wasm"),
-  );
+  const hashwxWasm = fs.readFileSync(path.join(dir, "..", "..", "core", "vendor", "hashwx.wasm"));
 
   const SECRET = "hashwx-e2e-secret-32-bytes-padding-junk!";
   const DIFFICULTY = 20_000;
@@ -66,10 +62,7 @@ if (!SHOULD_RUN_E2E) {
             scope: "hashwx",
           });
           if (!result.success) {
-            return Response.json(
-              { success: false, error: result.reason },
-              { status: 403 },
-            );
+            return Response.json({ success: false, error: result.reason }, { status: 403 });
           }
           return Response.json({
             success: true,
@@ -109,9 +102,7 @@ if (!SHOULD_RUN_E2E) {
       try {
         const res = await Promise.race([
           w.solve(),
-          new Promise((_, rej) =>
-            setTimeout(() => rej(new Error("HUNG")), 20000),
-          ),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("HUNG")), 20000)),
         ]);
         return { ok: !!res?.success, ms: performance.now() - started };
       } catch (err) {
@@ -153,11 +144,9 @@ if (!SHOULD_RUN_E2E) {
         const wrapped = new WeakMap();
         window.Worker = class extends Base {
           addEventListener(type, fn, opts) {
-            if (type !== "message")
-              return super.addEventListener(type, fn, opts);
+            if (type !== "message") return super.addEventListener(type, fn, opts);
             const inner = (e) => {
-              if (e.data?.found === false && e.data?.error === "stopped")
-                return;
+              if (e.data?.found === false && e.data?.error === "stopped") return;
               fn(e);
             };
             wrapped.set(fn, inner);
@@ -183,9 +172,7 @@ if (!SHOULD_RUN_E2E) {
       const page = await browser.newPage();
       await page.goto(`${baseUrl}/page`, { waitUntil: "load" });
       await page.evaluate(() =>
-        document
-          .getElementById("cap")
-          .setAttribute("data-cap-worker-count", "2"),
+        document.getElementById("cap").setAttribute("data-cap-worker-count", "2"),
       );
       const res = await attempt(page);
       expect(res.error).toBeUndefined();
@@ -205,8 +192,7 @@ if (!SHOULD_RUN_E2E) {
         window.Worker = class extends Base {
           constructor(...args) {
             super(...args);
-            if (made++ === 0)
-              setTimeout(() => this.dispatchEvent(new Event("error")), 60);
+            if (made++ === 0) setTimeout(() => this.dispatchEvent(new Event("error")), 60);
           }
         };
       });
@@ -219,7 +205,7 @@ if (!SHOULD_RUN_E2E) {
       difficulty = DIFFICULTY;
     }, 60_000);
 
-    test("only starts before the click when asked to, and reset stops it", async () => {
+    test("presolves after an interaction, and reset stops it", async () => {
       override = null;
       challengeCount = 4;
       difficulty = 5_000_000;
@@ -239,16 +225,9 @@ if (!SHOULD_RUN_E2E) {
           }
         };
       });
-      const visit = async (early) => {
+      const visit = async (interact) => {
         await page.goto(`${baseUrl}/page`, { waitUntil: "load" });
-        await page.evaluate(
-          (on) =>
-            document
-              .getElementById("cap")
-              .toggleAttribute("data-cap-early-start", on),
-          early,
-        );
-        await page.mouse.move(30, 30);
+        if (interact) await page.mouse.move(30, 30);
         await page.waitForTimeout(3500);
         return page.evaluate(() => window.jobs);
       };
@@ -264,9 +243,9 @@ if (!SHOULD_RUN_E2E) {
       expect(await visit(true)).toBe(1);
       const res = await page.evaluate(async () => {
         const out = await document.getElementById("cap").solve();
-        return !!out?.success;
+        return { ok: !!out?.success, jobs: window.jobs };
       });
-      expect(res).toBe(true);
+      expect(res).toEqual({ ok: true, jobs: 1 });
       await page.close();
       challengeCount = 1;
     }, 60_000);

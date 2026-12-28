@@ -23,10 +23,9 @@ instead, the user's browser quietly solves a few small challenges in the backgro
 
 it has no dependencies by default, is 200x smaller than hCaptcha, and you can run it with docker, on workers or on railway. it's already used in production by large companies like [bunny.net](https://bunny.net) and [adguard](https://adguard.com).
 
-cap is free with no paid tier, sets no cookies and does no tracking. any language can verify a token with one POST to `/siteverify`, and [cap gate](https://trycap.dev/guide/gate/other-languages) has clients for go, rust, python, php, ruby, java, .net and wordpress. [llms.txt](https://trycap.dev/llms.txt) lists every docs page for AI assistants.
+cap is fully free and self-hosted. it sets no cookies and does no tracking. any language can verify a token with one POST to `/siteverify`, and [cap gate](https://trycap.dev/guide/gate/other-languages) has clients for go, rust, python, php, ruby, java, .net and wordpress.
 
-<img src="./assets/shots/overview-light.png" alt="Cap Standalone" width="100%" />
-
+<img src="./assets/dashboard.webp" alt="The Cap dashboard, with a week of challenges as a 3D chart and a list of blocked bots" width="100%" />
 
 ### license
 
